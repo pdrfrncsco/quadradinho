@@ -1,0 +1,19 @@
+{
+  "name": "Quadradinho.Vehicles",
+  "rootNamespace": "Quadradinho.Vehicles",
+  "references": [
+    "Quadradinho.Core",
+    "Quadradinho.Economy",
+    "Unity.InputSystem",
+    "Unity.Cinemachine"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

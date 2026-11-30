@@ -1,0 +1,19 @@
+{
+  "name": "Quadradinho.UI",
+  "rootNamespace": "Quadradinho.UI",
+  "references": [
+    "Quadradinho.Core",
+    "Quadradinho.Economy",
+    "Quadradinho.Vehicles",
+    "Unity.InputSystem"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

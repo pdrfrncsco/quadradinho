@@ -1,0 +1,93 @@
+using NUnit.Framework;
+using Quadradinho.Economy;
+using Quadradinho.Vehicles;
+using UnityEngine;
+
+namespace Quadradinho.Economy.Tests
+{
+    public sealed class FuelConsumptionTests
+    {
+        [Test]
+        public void LuandaFuelPrices_Match2026IRDP()
+        {
+            Assert.That(LuandaEconomyConstants.PetrolPricePerLiterKz, Is.EqualTo(300m));
+            Assert.That(LuandaEconomyConstants.DieselPricePerLiterKz, Is.EqualTo(420m));
+            Assert.That(LuandaEconomyConstants.FarePerPassengerKz, Is.EqualTo(300m));
+        }
+
+        [Test]
+        public void Daily220KmBenchmark_MatchesDieselVsPetrolParadox()
+        {
+            double dieselLiters = FuelConsumptionCalculator.ComputeNominalLitersForDistance(
+                LuandaEconomyConstants.Hiace2KdDieselUrbanLitersPer100Km,
+                LuandaEconomyConstants.ReferenceDailyDistanceKm);
+            double petrolLiters = FuelConsumptionCalculator.ComputeNominalLitersForDistance(
+                LuandaEconomyConstants.Hiace2TrPetrolUrbanLitersPer100Km,
+                LuandaEconomyConstants.ReferenceDailyDistanceKm);
+
+            decimal dieselCostKz = FuelConsumptionCalculator.ComputeNominalFuelCostKz(
+                FuelType.Diesel,
+                LuandaEconomyConstants.Hiace2KdDieselUrbanLitersPer100Km,
+                LuandaEconomyConstants.ReferenceDailyDistanceKm);
+            decimal petrolCostKz = FuelConsumptionCalculator.ComputeNominalFuelCostKz(
+                FuelType.Petrol,
+                LuandaEconomyConstants.Hiace2TrPetrolUrbanLitersPer100Km,
+                LuandaEconomyConstants.ReferenceDailyDistanceKm);
+
+            Assert.That(dieselLiters, Is.EqualTo(25.3).Within(0.01));
+            Assert.That(petrolLiters, Is.EqualTo(31.9).Within(0.01));
+            Assert.That(dieselCostKz, Is.EqualTo(10626m));
+            Assert.That(petrolCostKz, Is.EqualTo(9570m));
+            Assert.That(dieselCostKz - petrolCostKz, Is.EqualTo(1056m));
+        }
+
+        [Test]
+        public void StepConsumption_UrbanLoadAndIdle_ConsumesRealisticFuel()
+        {
+            // Simulate 1 hour at 40 km/h urban cruise with nominal throttle (0.45) and half load (0.5).
+            FuelStepResult dieselStep = FuelConsumptionCalculator.StepConsumption(
+                FuelType.Diesel,
+                11.5,
+                0.85,
+                0.65,
+                40.0,
+                0.45,
+                0.45,
+                0.50,
+                isAcRunning: false,
+                deltaTimeSeconds: 3600.0);
+
+            FuelStepResult petrolStep = FuelConsumptionCalculator.StepConsumption(
+                FuelType.Petrol,
+                14.5,
+                1.20,
+                0.65,
+                40.0,
+                0.45,
+                0.45,
+                0.50,
+                isAcRunning: false,
+                deltaTimeSeconds: 3600.0);
+
+            Assert.That(dieselStep.DistanceDeltaKm, Is.EqualTo(40.0).Within(0.01));
+            Assert.That(dieselStep.LitersConsumed, Is.GreaterThan(4.5).And.LessThan(6.0));
+            Assert.That(petrolStep.LitersConsumed, Is.GreaterThan(dieselStep.LitersConsumed));
+            Assert.That(dieselStep.CostDeltaKz, Is.GreaterThan(petrolStep.CostDeltaKz - 400m));
+        }
+
+        [Test]
+        public void VehicleSpecSO_ComputesPassengerMassProperly()
+        {
+            var spec = ScriptableObject.CreateInstance<VehicleSpecSO>();
+            spec.emptyCurbMassKg = 1980f;
+            spec.passengerCapacity = 15;
+            spec.passengerUnitMassKg = 72f;
+
+            float emptyMass = spec.ComputeTotalMassKg(0);
+            float fullMass = spec.ComputeTotalMassKg(15);
+
+            Assert.That(fullMass - emptyMass, Is.EqualTo(15f * 72f).Within(0.1f));
+            Object.DestroyImmediate(spec);
+        }
+    }
+}

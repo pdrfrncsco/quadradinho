@@ -1,0 +1,24 @@
+{
+  "name": "Quadradinho.Editor",
+  "rootNamespace": "Quadradinho.Editor",
+  "references": [
+    "Quadradinho.Core",
+    "Quadradinho.Economy",
+    "Quadradinho.Vehicles",
+    "Quadradinho.UI",
+    "Unity.InputSystem",
+    "Unity.Cinemachine",
+    "Unity.RenderPipelines.Universal.Runtime"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": false,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

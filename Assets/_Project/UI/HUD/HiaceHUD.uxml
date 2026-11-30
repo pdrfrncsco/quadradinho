@@ -1,0 +1,121 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements">
+    <ui:Style src="HiaceHUD.uss" />
+    <ui:VisualElement name="hudRoot" class="hud-root" picking-mode="Ignore">
+        <ui:VisualElement name="safeAreaContainer" class="safe-area-container" picking-mode="Ignore">
+
+            <!-- Top Row: Fuel Telemetry + Quick Actions -->
+            <ui:VisualElement name="topRow" class="top-row" picking-mode="Ignore">
+                <ui:VisualElement name="fuelCard" class="fuel-card">
+                    <ui:VisualElement class="candongueiro-stripe">
+                        <ui:VisualElement class="stripe-blue" />
+                        <ui:VisualElement class="stripe-white" />
+                    </ui:VisualElement>
+
+                    <ui:VisualElement class="fuel-header">
+                        <ui:VisualElement class="fuel-title-group">
+                            <ui:VisualElement class="icon-24 icon-fuel" />
+                            <ui:Button name="engineBadgeButton" text="2KD-FTV 2.5L DIESEL" class="engine-badge-btn" />
+                        </ui:VisualElement>
+                        <ui:Label name="fuelPriceLabel" text="420 Kz/L" class="fuel-price-pill is-diesel" />
+                    </ui:VisualElement>
+
+                    <ui:VisualElement class="fuel-bar-row">
+                        <ui:VisualElement class="fuel-bar-meta">
+                            <ui:Label text="DEPÓSITO (70 L)" class="caption-label" />
+                            <ui:Label name="fuelLitersLabel" text="70.0 / 70.0 L (100%)" class="value-small" />
+                        </ui:VisualElement>
+                        <ui:VisualElement name="fuelBarTrack" class="bar-track">
+                            <ui:VisualElement name="fuelBarFill" class="fuel-bar-fill" />
+                        </ui:VisualElement>
+                    </ui:VisualElement>
+
+                    <ui:VisualElement class="metrics-grid">
+                        <ui:VisualElement class="metric-cell">
+                            <ui:Label text="INSTANTÂNEO" class="caption-label" />
+                            <ui:Label name="instantRateLabel" text="0.0 L/100" class="metric-value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="metric-cell">
+                            <ui:Label text="MÉDIA URBANA" class="caption-label" />
+                            <ui:Label name="avgRateLabel" text="11.5 L/100" class="metric-value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="metric-cell-last">
+                            <ui:Label text="DISTÂNCIA" class="caption-label" />
+                            <ui:Label name="distanceLabel" text="0.00 km" class="metric-value" />
+                        </ui:VisualElement>
+                    </ui:VisualElement>
+
+                    <ui:VisualElement class="cost-row">
+                        <ui:Label name="tripCostLabel" text="GASTO VIAGEM: 0 Kz" class="value-small" />
+                        <ui:Label name="dailyProjectionLabel" text="DIA 220 KM: 10.626 Kz" class="cost-highlight" />
+                    </ui:VisualElement>
+                </ui:VisualElement>
+
+                <ui:VisualElement name="actionsCard" class="actions-card">
+                    <ui:VisualElement class="clock-row">
+                        <ui:Label name="clockLabel" text="06:30 • CIRCUITO CENTRAL" class="clock-label" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="actions-buttons-row">
+                        <ui:Button name="passengersButton" class="hud-action-btn hud-action-btn-first">
+                            <ui:VisualElement class="icon-24 icon-passengers" />
+                            <ui:Label name="passengersBtnLabel" text="8/15 Pax" class="hud-action-btn-label" />
+                        </ui:Button>
+                        <ui:Button name="cameraButton" class="hud-action-btn">
+                            <ui:VisualElement class="icon-24 icon-camera" />
+                            <ui:Label name="cameraBtnLabel" text="Câmara" class="hud-action-btn-label" />
+                        </ui:Button>
+                        <ui:Button name="refuelButton" text="Abastecer [R]" class="hud-action-btn" />
+                        <ui:Button name="touchToggleButton" text="Touch: ON" class="hud-action-btn" />
+                    </ui:VisualElement>
+                </ui:VisualElement>
+            </ui:VisualElement>
+
+            <!-- Flexible middle gap for driving view -->
+            <ui:VisualElement class="flex-spacer" picking-mode="Ignore" />
+
+            <!-- Bottom Row: Android Touch Controls + Speedometer -->
+            <ui:VisualElement name="bottomRow" class="bottom-row" picking-mode="Ignore">
+                <ui:VisualElement name="leftTouchCluster" class="touch-cluster" picking-mode="Ignore">
+                    <ui:VisualElement name="steerLeftBtn" class="touch-btn">
+                        <ui:VisualElement class="icon-steer-left" picking-mode="Ignore" />
+                        <ui:Label text="ESQ" class="touch-btn-caption" picking-mode="Ignore" />
+                    </ui:VisualElement>
+                    <ui:VisualElement name="steerRightBtn" class="touch-btn">
+                        <ui:VisualElement class="icon-steer-right" picking-mode="Ignore" />
+                        <ui:Label text="DIR" class="touch-btn-caption" picking-mode="Ignore" />
+                    </ui:VisualElement>
+                </ui:VisualElement>
+
+                <ui:VisualElement name="speedCluster" class="speed-cluster" picking-mode="Ignore">
+                    <ui:VisualElement name="speedCard" class="speed-card">
+                        <ui:VisualElement class="speed-main-row">
+                            <ui:Label name="speedValueLabel" text="0" class="speed-value" />
+                            <ui:Label text="km/h" class="speed-unit" />
+                            <ui:Label name="gearBadgeLabel" text="1" class="gear-badge" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="rpm-track">
+                            <ui:VisualElement name="rpmBarFill" class="rpm-fill" />
+                        </ui:VisualElement>
+                        <ui:Label name="massLabel" text="H200 • 2.70 t • 8 Pax" class="caption-label" />
+                    </ui:VisualElement>
+                    <ui:Label name="controlsHintLabel" text="WASD/Setas Conduzir • Espaço Travão • Tab/E Motor • C Câmara" class="controls-hint" />
+                </ui:VisualElement>
+
+                <ui:VisualElement name="rightTouchCluster" class="touch-cluster" picking-mode="Ignore">
+                    <ui:VisualElement name="handbrakeTouchBtn" class="touch-btn touch-btn-handbrake">
+                        <ui:Label text="P" class="touch-btn-caption" picking-mode="Ignore" />
+                        <ui:Label text="MÃO" class="caption-label" picking-mode="Ignore" />
+                    </ui:VisualElement>
+                    <ui:VisualElement name="brakeTouchBtn" class="touch-btn touch-btn-pedal touch-btn-brake">
+                        <ui:Label text="TRAVÃO" class="touch-btn-caption" picking-mode="Ignore" />
+                        <ui:Label text="S / RÉ" class="caption-label" picking-mode="Ignore" />
+                    </ui:VisualElement>
+                    <ui:VisualElement name="throttleTouchBtn" class="touch-btn touch-btn-pedal touch-btn-throttle">
+                        <ui:Label text="ACELERAR" class="touch-btn-caption" picking-mode="Ignore" />
+                        <ui:Label text="W / GÁS" class="caption-label" picking-mode="Ignore" />
+                    </ui:VisualElement>
+                </ui:VisualElement>
+            </ui:VisualElement>
+
+        </ui:VisualElement>
+    </ui:VisualElement>
+</ui:UXML>

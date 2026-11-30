@@ -1,0 +1,27 @@
+{
+  "name": "Quadradinho.VerticalSlice.Tests",
+  "rootNamespace": "Quadradinho.VerticalSlice.Tests",
+  "references": [
+    "Quadradinho.Core",
+    "Quadradinho.Economy",
+    "Quadradinho.Vehicles",
+    "Quadradinho.UI",
+    "Unity.InputSystem",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner",
+    "Unity.UI.TestFramework.Runtime"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS"
+  ],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

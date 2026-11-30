@@ -1,0 +1,204 @@
+using System;
+using UnityEngine;
+using Quadradinho.Economy;
+
+namespace Quadradinho.Vehicles
+{
+    /// <summary>
+    /// Connects Toyota Hiace H200 driving telemetry to real urban fuel consumption
+    /// and Luanda 2026 fuel costs defined in VehicleSpecSO and Quadradinho.Economy.
+    /// </summary>
+    public sealed class HiaceFuelSystem : MonoBehaviour
+    {
+        [SerializeField]
+        private VehicleSpecSO activeSpec;
+
+        [SerializeField]
+        private VehicleSpecSO[] availableSpecs = Array.Empty<VehicleSpecSO>();
+
+        [SerializeField, Range(0, 15)]
+        private int passengerCount = 8;
+
+        [SerializeField]
+        private bool isAcRunning;
+
+        [SerializeField, Range(0.05f, 1f)]
+        private float initialTankFillRatio = 1f;
+
+        private int _activeSpecIndex;
+
+        public VehicleSpecSO ActiveSpec => activeSpec;
+        public VehicleSpecSO[] AvailableSpecs => availableSpecs;
+        public int PassengerCount => activeSpec != null ? Mathf.Clamp(passengerCount, 0, activeSpec.passengerCapacity) : 0;
+        public bool IsAcRunning => isAcRunning && activeSpec != null && activeSpec.hasFunctionalAC;
+        public float CurrentFuelLiters { get; private set; }
+        public float TankCapacityLiters => activeSpec != null ? activeSpec.tankCapacityLiters : 70f;
+        public float FuelRatio01 => TankCapacityLiters > 0f ? Mathf.Clamp01(CurrentFuelLiters / TankCapacityLiters) : 0f;
+        public bool IsOutOfFuel => CurrentFuelLiters <= 0.0001f;
+
+        public double DistanceTraveledKm { get; private set; }
+        public double LitersConsumedTotal { get; private set; }
+        public double InstantLitersPer100Km { get; private set; }
+        public double AverageLitersPer100Km =>
+            DistanceTraveledKm > 0.01 ? (LitersConsumedTotal / DistanceTraveledKm) * 100.0 : 0.0;
+        public decimal TotalFuelCostKz { get; private set; }
+        public decimal Projected220KmCostKz => activeSpec != null
+            ? FuelConsumptionCalculator.ComputeNominalFuelCostKz(
+                activeSpec.fuelType,
+                activeSpec.urbanConsumptionLitersPer100Km,
+                LuandaEconomyConstants.ReferenceDailyDistanceKm)
+            : 0m;
+
+        public event Action<VehicleSpecSO> OnSpecChanged;
+        public event Action OnTelemetryUpdated;
+
+        private void Awake()
+        {
+            if (activeSpec == null && availableSpecs != null && availableSpecs.Length > 0)
+            {
+                activeSpec = availableSpecs[0];
+            }
+
+            if (activeSpec != null && availableSpecs != null)
+            {
+                for (int i = 0; i < availableSpecs.Length; i++)
+                {
+                    if (availableSpecs[i] == activeSpec)
+                    {
+                        _activeSpecIndex = i;
+                        break;
+                    }
+                }
+            }
+
+            CurrentFuelLiters = TankCapacityLiters * Mathf.Clamp01(initialTankFillRatio);
+        }
+
+        public void ConfigureSpecs(VehicleSpecSO initialSpec, VehicleSpecSO[] specs)
+        {
+            availableSpecs = specs ?? Array.Empty<VehicleSpecSO>();
+            ApplySpec(initialSpec != null ? initialSpec : (availableSpecs.Length > 0 ? availableSpecs[0] : null), preserveFuelRatio: false);
+        }
+
+        public void ApplySpec(VehicleSpecSO newSpec, bool preserveFuelRatio = true)
+        {
+            if (newSpec == null)
+            {
+                return;
+            }
+
+            float ratio = preserveFuelRatio && TankCapacityLiters > 0f
+                ? Mathf.Clamp01(CurrentFuelLiters / TankCapacityLiters)
+                : Mathf.Clamp01(initialTankFillRatio);
+
+            activeSpec = newSpec;
+            if (availableSpecs != null)
+            {
+                for (int i = 0; i < availableSpecs.Length; i++)
+                {
+                    if (availableSpecs[i] == newSpec)
+                    {
+                        _activeSpecIndex = i;
+                        break;
+                    }
+                }
+            }
+
+            CurrentFuelLiters = activeSpec.tankCapacityLiters * ratio;
+            if (!activeSpec.hasFunctionalAC)
+            {
+                isAcRunning = false;
+            }
+
+            OnSpecChanged?.Invoke(activeSpec);
+            OnTelemetryUpdated?.Invoke();
+        }
+
+        public void CycleSpec()
+        {
+            if (availableSpecs == null || availableSpecs.Length <= 1)
+            {
+                return;
+            }
+
+            _activeSpecIndex = (_activeSpecIndex + 1) % availableSpecs.Length;
+            ApplySpec(availableSpecs[_activeSpecIndex], preserveFuelRatio: true);
+        }
+
+        public void SetPassengerCount(int count)
+        {
+            int cap = activeSpec != null ? activeSpec.passengerCapacity : 15;
+            passengerCount = Mathf.Clamp(count, 0, cap);
+            OnTelemetryUpdated?.Invoke();
+        }
+
+        public void CyclePassengerPreset()
+        {
+            int next = passengerCount < 5 ? 5 : (passengerCount < 10 ? 10 : (passengerCount < 15 ? 15 : 0));
+            SetPassengerCount(next);
+        }
+
+        public void ToggleAc()
+        {
+            if (activeSpec != null && activeSpec.hasFunctionalAC)
+            {
+                isAcRunning = !isAcRunning;
+                OnTelemetryUpdated?.Invoke();
+            }
+        }
+
+        public void RefuelFull()
+        {
+            CurrentFuelLiters = TankCapacityLiters;
+            OnTelemetryUpdated?.Invoke();
+        }
+
+        public void ResetTripCounters()
+        {
+            DistanceTraveledKm = 0.0;
+            LitersConsumedTotal = 0.0;
+            InstantLitersPer100Km = 0.0;
+            TotalFuelCostKz = 0m;
+            OnTelemetryUpdated?.Invoke();
+        }
+
+        public void ConsumeStep(float speedKmh, float throttle01, float engineRpmNormalized01, float deltaTimeSeconds)
+        {
+            if (activeSpec == null || deltaTimeSeconds <= 0f)
+            {
+                return;
+            }
+
+            if (IsOutOfFuel)
+            {
+                InstantLitersPer100Km = 0.0;
+                return;
+            }
+
+            float paxRatio = activeSpec.passengerCapacity > 0
+                ? (float)PassengerCount / activeSpec.passengerCapacity
+                : 0f;
+
+            FuelStepResult step = FuelConsumptionCalculator.StepConsumption(
+                activeSpec.fuelType,
+                activeSpec.urbanConsumptionLitersPer100Km,
+                activeSpec.idleConsumptionLitersPerHour,
+                activeSpec.acExtraConsumptionLitersPerHour,
+                speedKmh,
+                throttle01,
+                engineRpmNormalized01,
+                paxRatio,
+                IsAcRunning,
+                deltaTimeSeconds);
+
+            double burned = Math.Min(CurrentFuelLiters, step.LitersConsumed);
+            CurrentFuelLiters = Mathf.Max(0f, CurrentFuelLiters - (float)burned);
+            DistanceTraveledKm += step.DistanceDeltaKm;
+            LitersConsumedTotal += burned;
+            InstantLitersPer100Km = step.InstantLitersPer100Km;
+            TotalFuelCostKz += (decimal)burned * activeSpec.GetFuelPricePerLiterKz();
+
+            OnTelemetryUpdated?.Invoke();
+        }
+    }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "Quadradinho.Economy",
+  "rootNamespace": "Quadradinho.Economy",
+  "references": [],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": true
+}
