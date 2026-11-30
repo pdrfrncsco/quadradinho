@@ -1,0 +1,21 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 2164a9905a91d674c803df1db5c46738, type: 3}
+  m_Name: CrewCatalog
+  m_EditorClassIdentifier: Quadradinho.Vehicles::Quadradinho.Vehicles.CrewCatalogSO
+  candidates:
+  - {fileID: 11400000, guid: 478eadaa3a787464f86c8d860ed8afb2, type: 2}
+  - {fileID: 11400000, guid: 7594598c1761370449b3922a7990bdb2, type: 2}
+  - {fileID: 11400000, guid: da757610f6ac4fb42994949dbcdbfb28, type: 2}
+  - {fileID: 11400000, guid: 5f74f4e2c4d50084497b3299e4767ffd, type: 2}
+  - {fileID: 11400000, guid: 1827977b79ae0e740892af826a9fbdab, type: 2}
+  - {fileID: 11400000, guid: 7f6ac55a772d37f4e9bee92945928651, type: 2}

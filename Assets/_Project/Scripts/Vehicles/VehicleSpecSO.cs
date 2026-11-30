@@ -14,11 +14,20 @@ namespace Quadradinho.Vehicles
         public string vehicleId = "hiace_h200_2kd";
         public string displayName = "Toyota Hiace H200 (2KD Diesel)";
         public string engineCode = "2KD-FTV 2.5L D-4D";
+        [Min(800)]
+        public int engineDisplacementCc = 2494;
         public VehicleTier tier = VehicleTier.Tier2_Standard;
         public long purchasePriceKz = 13500000;
         [Range(10, 20)]
         public int passengerCapacity = 15;
         public bool hasFunctionalAC = false;
+        public bool supportsAcUpgrade = true;
+        public bool isMotorSeladoEligible = false;
+        [Tooltip("True for modern common-rail engines sensitive to contaminated fuel / EGR wear.")]
+        public bool isCommonRailSensitive = false;
+        [Range(0.5f, 2.0f)]
+        [Tooltip("Wear rate multiplier on rough Luanda roads (Tier 1 higher, Tier 4 lower).")]
+        public float wearRateMultiplier = 1.0f;
 
         [Header("Combustível & Consumo Urbano Real")]
         public FuelType fuelType = FuelType.Diesel;
@@ -103,6 +112,28 @@ namespace Quadradinho.Vehicles
         public decimal GetFuelPricePerLiterKz()
         {
             return LuandaEconomyConstants.GetFuelPricePerLiterKz(fuelType);
+        }
+
+        /// <summary>
+        /// Projects this ScriptableObject into a pure-C# <see cref="VehicleCatalogEntry"/> DTO
+        /// for use in Quadradinho.Economy and UGS Cloud Code sync.
+        /// </summary>
+        public VehicleCatalogEntry ToCatalogEntry()
+        {
+            return new VehicleCatalogEntry(
+                vehicleId: vehicleId,
+                displayName: displayName,
+                engineCode: engineCode,
+                engineDisplacementCc: engineDisplacementCc,
+                tier: tier,
+                fuelType: fuelType,
+                purchasePriceKz: purchasePriceKz,
+                passengerCapacity: passengerCapacity,
+                urbanLitersPer100Km: urbanConsumptionLitersPer100Km,
+                defaultHasAC: hasFunctionalAC,
+                supportsAcUpgrade: supportsAcUpgrade,
+                isMotorSeladoEligible: isMotorSeladoEligible,
+                wearRateMultiplier: wearRateMultiplier);
         }
     }
 }

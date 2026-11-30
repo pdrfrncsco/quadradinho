@@ -1,10 +1,13 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.SceneManagement;
 using UnityEngine.UIElements;
 using Quadradinho.Core;
 using Quadradinho.Economy;
 using Quadradinho.Vehicles;
+using Quadradinho.World;
 
 namespace Quadradinho.UI
 {
@@ -36,6 +39,19 @@ namespace Quadradinho.UI
         [SerializeField]
         private LuandaGameClock gameClock;
 
+        [SerializeField]
+        private AIConductorBehavior conductorBehavior;
+
+        [SerializeField]
+        private VehicleQualityComponent vehicleQuality;
+
+        [SerializeField]
+        private BoardingResolverComponent boardingResolver;
+
+        [Header("Cenas")]
+        [SerializeField]
+        private string garageSceneName = "01_Garage_Management";
+
         [Header("Touch & Safe-Area")]
         [SerializeField]
         private bool showTouchControlsOnDesktop = true;
@@ -55,8 +71,11 @@ namespace Quadradinho.UI
         private Button _engineBadgeButton;
         private Button _passengersButton;
         private Button _cameraButton;
+        private Button _acToggleButton;
         private Button _refuelButton;
         private Button _touchToggleButton;
+        private Button _garageButton;
+        private Button _closeDayButton;
 
         private Label _fuelPriceLabel;
         private Label _fuelLitersLabel;
@@ -66,11 +85,18 @@ namespace Quadradinho.UI
         private Label _tripCostLabel;
         private Label _dailyProjectionLabel;
         private Label _clockLabel;
+        private Label _routeRevenueLabel;
+        private Label _stopNoticeLabel;
         private Label _passengersBtnLabel;
         private Label _cameraBtnLabel;
         private Label _speedValueLabel;
         private Label _gearBadgeLabel;
         private Label _massLabel;
+
+        private VisualElement _closureModal;
+        private Label _closureModalBody;
+        private Button _closureContinueBtn;
+        private Button _closureGoGarageBtn;
 
         private VisualElement _steerLeftBtn;
         private VisualElement _steerRightBtn;
@@ -149,13 +175,21 @@ namespace Quadradinho.UI
             HiaceFuelSystem fuel,
             HiaceInputReader reader,
             HiaceCameraController cam,
-            LuandaGameClock clock)
+            LuandaGameClock clock,
+            AIConductorBehavior conductor = null,
+            VehicleQualityComponent quality = null,
+            BoardingResolverComponent resolver = null)
         {
+            if (boardingResolver != null) boardingResolver.OnStatusBannerUpdated -= HandleStopNotice;
             vehicleController = vehicle;
             fuelSystem = fuel;
             inputReader = reader;
             cameraController = cam;
             gameClock = clock;
+            if (conductor != null) conductorBehavior = conductor;
+            if (quality != null) vehicleQuality = quality;
+            if (resolver != null) boardingResolver = resolver;
+            if (boardingResolver != null) boardingResolver.OnStatusBannerUpdated += HandleStopNotice;
             _isMockStateActive = false;
             RefreshLiveTelemetry();
         }
@@ -166,6 +200,8 @@ namespace Quadradinho.UI
             _simulatedSafeArea = null;
             _touchLeftHeld = false;
             _touchRightHeld = false;
+            if (_closureModal != null) _closureModal.style.display = DisplayStyle.None;
+            if (_stopNoticeLabel != null) _stopNoticeLabel.style.display = DisplayStyle.None;
             SetTouchControlsVisible(true);
             ApplySafeArea();
             SetShowcaseTelemetry(
@@ -307,8 +343,11 @@ namespace Quadradinho.UI
             _engineBadgeButton = root.Q<Button>("engineBadgeButton");
             _passengersButton = root.Q<Button>("passengersButton");
             _cameraButton = root.Q<Button>("cameraButton");
+            _acToggleButton = root.Q<Button>("acToggleButton");
             _refuelButton = root.Q<Button>("refuelButton");
             _touchToggleButton = root.Q<Button>("touchToggleButton");
+            _garageButton = root.Q<Button>("garageButton");
+            _closeDayButton = root.Q<Button>("closeDayButton");
 
             _fuelPriceLabel = root.Q<Label>("fuelPriceLabel");
             _fuelLitersLabel = root.Q<Label>("fuelLitersLabel");
@@ -318,11 +357,18 @@ namespace Quadradinho.UI
             _tripCostLabel = root.Q<Label>("tripCostLabel");
             _dailyProjectionLabel = root.Q<Label>("dailyProjectionLabel");
             _clockLabel = root.Q<Label>("clockLabel");
+            _routeRevenueLabel = root.Q<Label>("routeRevenueLabel");
+            _stopNoticeLabel = root.Q<Label>("stopNoticeLabel");
             _passengersBtnLabel = root.Q<Label>("passengersBtnLabel");
             _cameraBtnLabel = root.Q<Label>("cameraBtnLabel");
             _speedValueLabel = root.Q<Label>("speedValueLabel");
             _gearBadgeLabel = root.Q<Label>("gearBadgeLabel");
             _massLabel = root.Q<Label>("massLabel");
+
+            _closureModal = root.Q<VisualElement>("closureModal");
+            _closureModalBody = root.Q<Label>("closureModalBody");
+            _closureContinueBtn = root.Q<Button>("closureContinueBtn");
+            _closureGoGarageBtn = root.Q<Button>("closureGoGarageBtn");
 
             _steerLeftBtn = root.Q<VisualElement>("steerLeftBtn");
             _steerRightBtn = root.Q<VisualElement>("steerRightBtn");
@@ -341,8 +387,14 @@ namespace Quadradinho.UI
             if (_engineBadgeButton != null) _engineBadgeButton.clicked += HandleEngineSwitchClicked;
             if (_passengersButton != null) _passengersButton.clicked += HandlePassengersClicked;
             if (_cameraButton != null) _cameraButton.clicked += HandleCameraClicked;
+            if (_acToggleButton != null) _acToggleButton.clicked += HandleAcToggleClicked;
             if (_refuelButton != null) _refuelButton.clicked += HandleRefuelClicked;
             if (_touchToggleButton != null) _touchToggleButton.clicked += HandleTouchToggleClicked;
+            if (_garageButton != null) _garageButton.clicked += HandleGarageClicked;
+            if (_closeDayButton != null) _closeDayButton.clicked += HandleCloseDayClicked;
+            if (_closureContinueBtn != null) _closureContinueBtn.clicked += HandleClosureContinueClicked;
+            if (_closureGoGarageBtn != null) _closureGoGarageBtn.clicked += HandleGarageClicked;
+            if (boardingResolver != null) boardingResolver.OnStatusBannerUpdated += HandleStopNotice;
 
             _leftManipulator = new TouchHoldManipulator(pressed =>
             {
@@ -375,8 +427,14 @@ namespace Quadradinho.UI
             if (_engineBadgeButton != null) _engineBadgeButton.clicked -= HandleEngineSwitchClicked;
             if (_passengersButton != null) _passengersButton.clicked -= HandlePassengersClicked;
             if (_cameraButton != null) _cameraButton.clicked -= HandleCameraClicked;
+            if (_acToggleButton != null) _acToggleButton.clicked -= HandleAcToggleClicked;
             if (_refuelButton != null) _refuelButton.clicked -= HandleRefuelClicked;
             if (_touchToggleButton != null) _touchToggleButton.clicked -= HandleTouchToggleClicked;
+            if (_garageButton != null) _garageButton.clicked -= HandleGarageClicked;
+            if (_closeDayButton != null) _closeDayButton.clicked -= HandleCloseDayClicked;
+            if (_closureContinueBtn != null) _closureContinueBtn.clicked -= HandleClosureContinueClicked;
+            if (_closureGoGarageBtn != null) _closureGoGarageBtn.clicked -= HandleGarageClicked;
+            if (boardingResolver != null) boardingResolver.OnStatusBannerUpdated -= HandleStopNotice;
 
             if (_steerLeftBtn != null && _leftManipulator != null) _steerLeftBtn.RemoveManipulator(_leftManipulator);
             if (_steerRightBtn != null && _rightManipulator != null) _steerRightBtn.RemoveManipulator(_rightManipulator);
@@ -435,6 +493,59 @@ namespace Quadradinho.UI
             SetTouchControlsVisible(!_touchVisible);
         }
 
+        private void HandleAcToggleClicked()
+        {
+            _isMockStateActive = false;
+            if (inputReader != null) inputReader.TriggerToggleAc();
+            else fuelSystem?.ToggleAc();
+        }
+
+        private void HandleGarageClicked()
+        {
+            if (Application.CanStreamedLevelBeLoaded(garageSceneName))
+            {
+                SceneManager.LoadScene(garageSceneName);
+            }
+            else
+            {
+                HandleStopNotice($"Garagem '{garageSceneName}' disponível via EditorBuildSettings.");
+            }
+        }
+
+        public void HandleCloseDayClicked()
+        {
+            DailyClosureResult closure = boardingResolver != null
+                ? boardingResolver.CompleteOperationalDay()
+                : (conductorBehavior != null
+                    ? conductorBehavior.BuildDailyClosureResult()
+                    : DailyClosureService.ComputeReferenceDayClosure(
+                        fuelSystem != null && fuelSystem.ActiveSpec != null ? fuelSystem.ActiveSpec.fuelType : FuelType.Diesel,
+                        fuelSystem != null && fuelSystem.ActiveSpec != null ? fuelSystem.ActiveSpec.urbanConsumptionLitersPer100Km : 11.5,
+                        default,
+                        default));
+
+            if (_closureModal != null && _closureModalBody != null)
+            {
+                _closureModalBody.text = GarageManagementController.FormatClosureText(closure, null);
+                _closureModal.style.display = DisplayStyle.Flex;
+            }
+        }
+
+        private void HandleClosureContinueClicked()
+        {
+            if (_closureModal != null)
+            {
+                _closureModal.style.display = DisplayStyle.None;
+            }
+        }
+
+        private void HandleStopNotice(string message)
+        {
+            if (_stopNoticeLabel == null) return;
+            _stopNoticeLabel.text = message;
+            _stopNoticeLabel.style.display = string.IsNullOrEmpty(message) ? DisplayStyle.None : DisplayStyle.Flex;
+        }
+
         private void RefreshLiveTelemetry()
         {
             if (Root == null || fuelSystem == null || fuelSystem.ActiveSpec == null)
@@ -488,6 +599,21 @@ namespace Quadradinho.UI
             if (_passengersBtnLabel != null)
             {
                 _passengersBtnLabel.text = $"{fuelSystem.PassengerCount}/{spec.passengerCapacity} Pax";
+            }
+
+            if (_acToggleButton != null)
+            {
+                _acToggleButton.text = !fuelSystem.HasFunctionalAcInstalled
+                    ? "AC: N/D"
+                    : (fuelSystem.IsAcRunning ? "AC: ON" : "AC: OFF");
+            }
+
+            if (_routeRevenueLabel != null)
+            {
+                int qual = vehicleQuality != null ? vehicleQuality.QualityIndex : 70;
+                int trips = conductorBehavior != null ? conductorBehavior.DailyTripsCompleted : 0;
+                decimal gross = conductorBehavior != null ? conductorBehavior.DailyGrossCollectedKz : 0m;
+                _routeRevenueLabel.text = $"Qualidade {qual}/100 • {trips} Corridas • {gross:N0} Kz";
             }
 
             if (_cameraBtnLabel != null && cameraController != null)

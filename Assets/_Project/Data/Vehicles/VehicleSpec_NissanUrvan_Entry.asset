@@ -1,0 +1,109 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 8080242307cbca240b2380eb505e8d27, type: 3}
+  m_Name: VehicleSpec_NissanUrvan_Entry
+  m_EditorClassIdentifier: Quadradinho.Vehicles::Quadradinho.Vehicles.VehicleSpecSO
+  vehicleId: nissan_urvan_entry
+  displayName: Nissan Urvan E25 (Entrada Batalha)
+  engineCode: ZD30DD 3.0L Diesel
+  engineDisplacementCc: 2953
+  tier: 1
+  purchasePriceKz: 7500000
+  passengerCapacity: 15
+  hasFunctionalAC: 0
+  supportsAcUpgrade: 1
+  isMotorSeladoEligible: 0
+  isCommonRailSensitive: 0
+  wearRateMultiplier: 1.4
+  fuelType: 0
+  urbanConsumptionLitersPer100Km: 13.2
+  idleConsumptionLitersPerHour: 1.05
+  acExtraConsumptionLitersPerHour: 0.65
+  tankCapacityLiters: 65
+  emptyCurbMassKg: 1890
+  passengerUnitMassKg: 72
+  centerOfMassOffset: {x: 0, y: -0.48, z: 0.12}
+  antiRollStiffness: 18500
+  aerodynamicDrag: 0.018
+  wheelRadiusMeters: 0.345
+  idleRpm: 750
+  maxPowerRpm: 3400
+  redlineRpm: 4400
+  peakEngineTorqueNm: 235
+  normalizedTorqueCurve:
+    serializedVersion: 2
+    m_Curve:
+    - serializedVersion: 3
+      time: 0
+      value: 0.55
+      inSlope: 0
+      outSlope: 0
+      tangentMode: 0
+      weightedMode: 0
+      inWeight: 0
+      outWeight: 0
+    - serializedVersion: 3
+      time: 0.2
+      value: 0.92
+      inSlope: 0
+      outSlope: 0
+      tangentMode: 0
+      weightedMode: 0
+      inWeight: 0
+      outWeight: 0
+    - serializedVersion: 3
+      time: 0.42
+      value: 1
+      inSlope: 0
+      outSlope: 0
+      tangentMode: 0
+      weightedMode: 0
+      inWeight: 0
+      outWeight: 0
+    - serializedVersion: 3
+      time: 0.75
+      value: 0.82
+      inSlope: 0
+      outSlope: 0
+      tangentMode: 0
+      weightedMode: 0
+      inWeight: 0
+      outWeight: 0
+    - serializedVersion: 3
+      time: 1
+      value: 0.55
+      inSlope: 0
+      outSlope: 0
+      tangentMode: 0
+      weightedMode: 0
+      inWeight: 0
+      outWeight: 0
+    m_PreInfinity: 2
+    m_PostInfinity: 2
+    m_RotationOrder: 4
+  forwardGearRatios:
+  - 4.31
+  - 2.33
+  - 1.44
+  - 1
+  - 0.83
+  reverseGearRatio: 4.22
+  finalDriveRatio: 4.1
+  drivetrainEfficiency: 0.86
+  maxForwardSpeedKmh: 112
+  maxReverseSpeedKmh: 28
+  maxSteerAngleDeg: 35
+  highSpeedSteerAngleDeg: 11
+  highSpeedSteerThresholdKmh: 85
+  steerResponseSpeed: 9
+  maxBrakeTorqueNm: 2800
+  handbrakeRearTorqueNm: 3600

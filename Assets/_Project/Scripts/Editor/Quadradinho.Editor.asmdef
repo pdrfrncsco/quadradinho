@@ -5,6 +5,7 @@
     "Quadradinho.Core",
     "Quadradinho.Economy",
     "Quadradinho.Vehicles",
+    "Quadradinho.World",
     "Quadradinho.UI",
     "Unity.InputSystem",
     "Unity.Cinemachine",

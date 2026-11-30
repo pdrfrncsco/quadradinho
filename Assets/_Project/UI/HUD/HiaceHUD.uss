@@ -455,3 +455,74 @@
     padding: 4px 10px;
     margin-top: 6px;
 }
+
+.route-revenue-label {
+    font-size: 13px;
+    -unity-font-style: bold;
+    color: var(--color-amber);
+    margin-bottom: 6px;
+}
+
+.actions-secondary-row {
+    flex-direction: row;
+    margin-top: 6px;
+    justify-content: flex-end;
+}
+
+.hud-btn-secondary {
+    background-color: #1E293B;
+}
+
+.hud-btn-closure {
+    background-color: #065F46;
+}
+
+.stop-notice-label {
+    font-size: 13px;
+    -unity-font-style: bold;
+    color: #7DD3FC;
+    background-color: rgba(14, 107, 168, 0.28);
+    border-radius: var(--radius-sm);
+    padding: 5px 10px;
+    margin-top: 6px;
+}
+
+.closure-modal-backdrop {
+    position: absolute;
+    left: 0;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    background-color: rgba(5, 9, 15, 0.84);
+    justify-content: center;
+    align-items: center;
+}
+
+.closure-modal-card {
+    width: 600px;
+    max-width: 92%;
+    background-color: #131C2A;
+    border-radius: 14px;
+    border-width: 2px;
+    border-color: var(--color-luanda-blue-bright);
+    padding: 20px;
+}
+
+.closure-modal-title {
+    font-size: 20px;
+    -unity-font-style: bold;
+    color: var(--color-amber);
+    margin-bottom: 12px;
+}
+
+.closure-modal-body {
+    font-size: 14px;
+    color: var(--color-text-primary);
+    white-space: normal;
+    margin-bottom: 16px;
+}
+
+.closure-modal-actions {
+    flex-direction: row;
+    justify-content: flex-end;
+}

@@ -34,10 +34,17 @@ namespace Quadradinho.Vehicles
         private float _touchBrake;
         private bool _touchHandbrake;
 
+        private bool _externalOverrideActive;
+        private float _extSteer;
+        private float _extThrottle;
+        private float _extBrake;
+        private bool _extHandbrake;
+
         public float SteerInput { get; private set; }
         public float ThrottleInput { get; private set; }
         public float BrakeInput { get; private set; }
         public bool HandbrakeInput { get; private set; }
+        public bool IsExternalOverrideActive => _externalOverrideActive;
         public bool HasTouchActivity =>
             Mathf.Abs(_touchSteer) > 0.01f ||
             _touchThrottle > 0.01f ||
@@ -83,6 +90,15 @@ namespace Quadradinho.Vehicles
 
         private void Update()
         {
+            if (_externalOverrideActive)
+            {
+                SteerInput = Mathf.Clamp(_extSteer, -1f, 1f);
+                ThrottleInput = Mathf.Clamp01(_extThrottle);
+                BrakeInput = Mathf.Clamp01(_extBrake);
+                HandbrakeInput = _extHandbrake;
+                return;
+            }
+
             float hwSteer = _steerAction != null ? ReadSteerValue(_steerAction) : 0f;
             float hwThrottle = _throttleAction != null ? Mathf.Clamp01(_throttleAction.ReadValue<float>()) : 0f;
             float hwBrake = _brakeAction != null ? Mathf.Clamp01(_brakeAction.ReadValue<float>()) : 0f;
@@ -92,6 +108,24 @@ namespace Quadradinho.Vehicles
             ThrottleInput = _touchThrottle > 0.01f ? Mathf.Clamp01(_touchThrottle) : hwThrottle;
             BrakeInput = _touchBrake > 0.01f ? Mathf.Clamp01(_touchBrake) : hwBrake;
             HandbrakeInput = _touchHandbrake || hwHandbrake;
+        }
+
+        public void SetExternalControlOverride(float steer, float throttle, float brake, bool handbrake)
+        {
+            _externalOverrideActive = true;
+            _extSteer = Mathf.Clamp(steer, -1f, 1f);
+            _extThrottle = Mathf.Clamp01(throttle);
+            _extBrake = Mathf.Clamp01(brake);
+            _extHandbrake = handbrake;
+        }
+
+        public void ClearExternalControlOverride()
+        {
+            _externalOverrideActive = false;
+            _extSteer = 0f;
+            _extThrottle = 0f;
+            _extBrake = 0f;
+            _extHandbrake = false;
         }
 
         public void SetTouchSteer(float value) => _touchSteer = Mathf.Clamp(value, -1f, 1f);

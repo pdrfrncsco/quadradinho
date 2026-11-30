@@ -26,11 +26,15 @@ namespace Quadradinho.Vehicles
         private float initialTankFillRatio = 1f;
 
         private int _activeSpecIndex;
+        private float _crewEfficiencyMultiplier = 1f;
+        private bool _hasAcRetrofit;
 
         public VehicleSpecSO ActiveSpec => activeSpec;
         public VehicleSpecSO[] AvailableSpecs => availableSpecs;
+        public float CrewEfficiencyMultiplier => _crewEfficiencyMultiplier;
+        public bool HasFunctionalAcInstalled => (activeSpec != null && activeSpec.hasFunctionalAC) || _hasAcRetrofit;
         public int PassengerCount => activeSpec != null ? Mathf.Clamp(passengerCount, 0, activeSpec.passengerCapacity) : 0;
-        public bool IsAcRunning => isAcRunning && activeSpec != null && activeSpec.hasFunctionalAC;
+        public bool IsAcRunning => isAcRunning && HasFunctionalAcInstalled;
         public float CurrentFuelLiters { get; private set; }
         public float TankCapacityLiters => activeSpec != null ? activeSpec.tankCapacityLiters : 70f;
         public float FuelRatio01 => TankCapacityLiters > 0f ? Mathf.Clamp01(CurrentFuelLiters / TankCapacityLiters) : 0f;
@@ -105,7 +109,7 @@ namespace Quadradinho.Vehicles
             }
 
             CurrentFuelLiters = activeSpec.tankCapacityLiters * ratio;
-            if (!activeSpec.hasFunctionalAC)
+            if (!HasFunctionalAcInstalled)
             {
                 isAcRunning = false;
             }
@@ -138,9 +142,23 @@ namespace Quadradinho.Vehicles
             SetPassengerCount(next);
         }
 
+        public void SetAcRetrofit(bool installed, bool turnOn = false)
+        {
+            _hasAcRetrofit = installed;
+            if (!HasFunctionalAcInstalled)
+            {
+                isAcRunning = false;
+            }
+            else if (turnOn)
+            {
+                isAcRunning = true;
+            }
+            OnTelemetryUpdated?.Invoke();
+        }
+
         public void ToggleAc()
         {
-            if (activeSpec != null && activeSpec.hasFunctionalAC)
+            if (HasFunctionalAcInstalled)
             {
                 isAcRunning = !isAcRunning;
                 OnTelemetryUpdated?.Invoke();
@@ -162,6 +180,11 @@ namespace Quadradinho.Vehicles
             OnTelemetryUpdated?.Invoke();
         }
 
+        public void SetCrewEfficiencyMultiplier(float multiplier)
+        {
+            _crewEfficiencyMultiplier = Mathf.Clamp(multiplier, 0.85f, 1.25f);
+        }
+
         public void ConsumeStep(float speedKmh, float throttle01, float engineRpmNormalized01, float deltaTimeSeconds)
         {
             if (activeSpec == null || deltaTimeSeconds <= 0f)
@@ -181,7 +204,7 @@ namespace Quadradinho.Vehicles
 
             FuelStepResult step = FuelConsumptionCalculator.StepConsumption(
                 activeSpec.fuelType,
-                activeSpec.urbanConsumptionLitersPer100Km,
+                activeSpec.urbanConsumptionLitersPer100Km * _crewEfficiencyMultiplier,
                 activeSpec.idleConsumptionLitersPerHour,
                 activeSpec.acExtraConsumptionLitersPerHour,
                 speedKmh,

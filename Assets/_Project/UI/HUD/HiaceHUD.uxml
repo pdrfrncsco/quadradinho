@@ -54,6 +54,7 @@
                     <ui:VisualElement class="clock-row">
                         <ui:Label name="clockLabel" text="06:30 • CIRCUITO CENTRAL" class="clock-label" />
                     </ui:VisualElement>
+                    <ui:Label name="routeRevenueLabel" text="Qualidade 72/100 • 0 Corridas • 0 Kz" class="route-revenue-label" />
                     <ui:VisualElement class="actions-buttons-row">
                         <ui:Button name="passengersButton" class="hud-action-btn hud-action-btn-first">
                             <ui:VisualElement class="icon-24 icon-passengers" />
@@ -63,9 +64,15 @@
                             <ui:VisualElement class="icon-24 icon-camera" />
                             <ui:Label name="cameraBtnLabel" text="Câmara" class="hud-action-btn-label" />
                         </ui:Button>
+                        <ui:Button name="acToggleButton" text="AC: OFF" class="hud-action-btn" />
                         <ui:Button name="refuelButton" text="Abastecer [R]" class="hud-action-btn" />
                         <ui:Button name="touchToggleButton" text="Touch: ON" class="hud-action-btn" />
                     </ui:VisualElement>
+                    <ui:VisualElement class="actions-secondary-row">
+                        <ui:Button name="garageButton" text="Garagem" class="hud-action-btn hud-action-btn-first hud-btn-secondary" />
+                        <ui:Button name="closeDayButton" text="Fechar Dia" class="hud-action-btn hud-btn-closure" />
+                    </ui:VisualElement>
+                    <ui:Label name="stopNoticeLabel" text="" class="stop-notice-label" style="display: none;" />
                 </ui:VisualElement>
             </ui:VisualElement>
 
@@ -116,6 +123,18 @@
                 </ui:VisualElement>
             </ui:VisualElement>
 
+        </ui:VisualElement>
+
+        <!-- End-of-Day Closure Modal -->
+        <ui:VisualElement name="closureModal" class="closure-modal-backdrop" style="display: none;">
+            <ui:VisualElement class="closure-modal-card">
+                <ui:Label text="FECHO DIÁRIO DA VIATURA" class="closure-modal-title" />
+                <ui:Label name="closureModalBody" text="" class="closure-modal-body" />
+                <ui:VisualElement class="closure-modal-actions">
+                    <ui:Button name="closureContinueBtn" text="Novo Turno na Via" class="hud-action-btn hud-action-btn-first" />
+                    <ui:Button name="closureGoGarageBtn" text="Voltar à Garagem" class="hud-action-btn hud-btn-closure" />
+                </ui:VisualElement>
+            </ui:VisualElement>
         </ui:VisualElement>
     </ui:VisualElement>
 </ui:UXML>

@@ -15,10 +15,15 @@ MonoBehaviour:
   vehicleId: hiace_h200_2kd
   displayName: Toyota Hiace H200 (2KD-FTV Diesel)
   engineCode: 2KD-FTV 2.5L D-4D
+  engineDisplacementCc: 2494
   tier: 2
   purchasePriceKz: 13500000
   passengerCapacity: 15
   hasFunctionalAC: 0
+  supportsAcUpgrade: 1
+  isMotorSeladoEligible: 0
+  isCommonRailSensitive: 0
+  wearRateMultiplier: 1
   fuelType: 0
   urbanConsumptionLitersPer100Km: 11.5
   idleConsumptionLitersPerHour: 0.85

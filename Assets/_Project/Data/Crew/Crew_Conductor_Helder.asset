@@ -1,0 +1,23 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: f2153caf4a36f6a41a7dd9979fa3e527, type: 3}
+  m_Name: Crew_Conductor_Helder
+  m_EditorClassIdentifier: Quadradinho.Vehicles::Quadradinho.Vehicles.CrewMemberSO
+  memberId: conductor_helder
+  displayName: "H\xE9lder Bastos"
+  role: 1
+  bioPtAo: Cobrador disciplinado, excelente controlo de trocos de 300 Kz.
+  fuelEfficiencySkill: 0.6
+  honestyRating: 0.95
+  minVehicleQualityDemand: 45
+  dailyBonusDemandKz: 0
+  hiringFeeKz: 18000

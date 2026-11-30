@@ -15,10 +15,15 @@ MonoBehaviour:
   vehicleId: hiace_h200_2tr
   displayName: Toyota Hiace H200 (2TR-FE Gasolina)
   engineCode: 2TR-FE 2.7L VVT-i
+  engineDisplacementCc: 2694
   tier: 2
   purchasePriceKz: 13500000
   passengerCapacity: 15
   hasFunctionalAC: 0
+  supportsAcUpgrade: 1
+  isMotorSeladoEligible: 0
+  isCommonRailSensitive: 0
+  wearRateMultiplier: 0.95
   fuelType: 1
   urbanConsumptionLitersPer100Km: 14.5
   idleConsumptionLitersPerHour: 1.2

@@ -1,0 +1,25 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: c7b06af530b87094198f0ce0ce0a1edb, type: 3}
+  m_Name: BusStop_Mutamba
+  m_EditorClassIdentifier: Quadradinho.World::Quadradinho.World.BusStopSO
+  stopId: stop_mutamba
+  displayName: Terminal da Mutamba
+  isMajorTerminal: 1
+  baseWaitingPassengers: 14
+  maxQueueSize: 24
+  replenishIntervalSeconds: 12
+  peakHourDemandMultiplier: 1.6
+  typicalAlightFraction: 1
+  heatSensitiveShare: 0.4
+  rushShare: 0.4
+  budgetShare: 0.2
