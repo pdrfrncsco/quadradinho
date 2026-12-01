@@ -11,4 +11,7 @@ EditorBuildSettings:
   - enabled: 1
     path: Assets/_Project/Scenes/02_Luanda_VerticalSlice.unity
     guid: bd7fc6cb23db668418cbf270434aeb94
+  - enabled: 1
+    path: Assets/_Project/Scenes/03_Luanda_RealMap.unity
+    guid: 6fd24c825663ed5419b04bf575f36e74
   m_configObjects: {}
