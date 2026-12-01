@@ -38,6 +38,12 @@ namespace Quadradinho.Editor
         [MenuItem("Quadradinho/Build Phase 3 Corridors, Market & UGS Scene")]
         public static void BuildPhase3All()
         {
+            if (EditorApplication.isPlayingOrWillChangePlaymode)
+            {
+                Debug.LogWarning("[Quadradinho] Saia do Play Mode antes de executar 'Build Phase 3 Corridors, Market & UGS Scene'.");
+                return;
+            }
+
             EnsureFolder("Assets/_Project/Data", "Corridors");
             EnsureFolder("Assets/_Project", "CloudCode");
 
