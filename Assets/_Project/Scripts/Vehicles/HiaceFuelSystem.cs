@@ -28,11 +28,13 @@ namespace Quadradinho.Vehicles
         private int _activeSpecIndex;
         private float _crewEfficiencyMultiplier = 1f;
         private bool _hasAcRetrofit;
+        private decimal? _dynamicFuelPriceOverrideKz;
 
         public VehicleSpecSO ActiveSpec => activeSpec;
         public VehicleSpecSO[] AvailableSpecs => availableSpecs;
         public float CrewEfficiencyMultiplier => _crewEfficiencyMultiplier;
         public bool HasFunctionalAcInstalled => (activeSpec != null && activeSpec.hasFunctionalAC) || _hasAcRetrofit;
+        public decimal EffectiveFuelPricePerLiterKz => _dynamicFuelPriceOverrideKz ?? (activeSpec != null ? activeSpec.GetFuelPricePerLiterKz() : LuandaEconomyConstants.DieselPricePerLiterKz);
         public int PassengerCount => activeSpec != null ? Mathf.Clamp(passengerCount, 0, activeSpec.passengerCapacity) : 0;
         public bool IsAcRunning => isAcRunning && HasFunctionalAcInstalled;
         public float CurrentFuelLiters { get; private set; }
@@ -47,10 +49,9 @@ namespace Quadradinho.Vehicles
             DistanceTraveledKm > 0.01 ? (LitersConsumedTotal / DistanceTraveledKm) * 100.0 : 0.0;
         public decimal TotalFuelCostKz { get; private set; }
         public decimal Projected220KmCostKz => activeSpec != null
-            ? FuelConsumptionCalculator.ComputeNominalFuelCostKz(
-                activeSpec.fuelType,
+            ? (decimal)FuelConsumptionCalculator.ComputeNominalLitersForDistance(
                 activeSpec.urbanConsumptionLitersPer100Km,
-                LuandaEconomyConstants.ReferenceDailyDistanceKm)
+                LuandaEconomyConstants.ReferenceDailyDistanceKm) * EffectiveFuelPricePerLiterKz
             : 0m;
 
         public event Action<VehicleSpecSO> OnSpecChanged;
@@ -180,6 +181,12 @@ namespace Quadradinho.Vehicles
             OnTelemetryUpdated?.Invoke();
         }
 
+        public void SetDynamicFuelPriceOverride(decimal? kzPerLiter)
+        {
+            _dynamicFuelPriceOverrideKz = kzPerLiter.HasValue && kzPerLiter.Value > 0m ? kzPerLiter : (decimal?)null;
+            OnTelemetryUpdated?.Invoke();
+        }
+
         public void SetCrewEfficiencyMultiplier(float multiplier)
         {
             _crewEfficiencyMultiplier = Mathf.Clamp(multiplier, 0.85f, 1.25f);
@@ -219,7 +226,7 @@ namespace Quadradinho.Vehicles
             DistanceTraveledKm += step.DistanceDeltaKm;
             LitersConsumedTotal += burned;
             InstantLitersPer100Km = step.InstantLitersPer100Km;
-            TotalFuelCostKz += (decimal)burned * activeSpec.GetFuelPricePerLiterKz();
+            TotalFuelCostKz += (decimal)burned * EffectiveFuelPricePerLiterKz;
 
             OnTelemetryUpdated?.Invoke();
         }

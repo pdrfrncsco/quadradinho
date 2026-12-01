@@ -1,0 +1,21 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: ed2cae6cd598780499472a36480d1c77, type: 3}
+  m_Name: CorridorCatalog
+  m_EditorClassIdentifier: Quadradinho.World::Quadradinho.World.CorridorCatalogSO
+  corridors:
+  - {fileID: 11400000, guid: 00590716c37d56d49b661f63bc1403f0, type: 2}
+  - {fileID: 11400000, guid: 6438731ae76104d429659ee1911e1564, type: 2}
+  - {fileID: 11400000, guid: 22b88845f23114c4fb546edac6ccea55, type: 2}
+  - {fileID: 11400000, guid: 5bbc0ad9ad95a3e48a41ab63a8441590, type: 2}
+  - {fileID: 11400000, guid: 0fcbd2ed009b7c347b011b892e352654, type: 2}
+  - {fileID: 11400000, guid: 308b11d643ebbdd41aa306cd62ac875c, type: 2}

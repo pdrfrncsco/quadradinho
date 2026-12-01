@@ -1,0 +1,35 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: a09e0b24116ad2346bb5b0d9eb9a9daa, type: 3}
+  m_Name: Corridor_05_CorredorNorte
+  m_EditorClassIdentifier: Quadradinho.World::Quadradinho.World.RouteCorridorSO
+  corridorId: 5
+  corridorKey: 05_Corredor_Norte
+  displayName: "05 \u2022 Corredor Norte (Cacuaco)"
+  stopsSummaryPtAo: "Cacuaco \u2194 Boavista / Porto \u2194 Largo 1.\xBA de Maio / S\xE3o Paulo"
+  tacticalNotesPtAo: "Com\xE9rcio intenso, pavimento irregular; muito rent\xE1vel para frotas robustas ou a gasolina."
+  stopNames:
+  - Terminal de Cacuaco
+  - Pescadores / Boavista
+  - Porto de Luanda
+  - "Largo 1.\xBA de Maio / S\xE3o Paulo"
+  startHour: 6
+  sunElevationDeg: 36
+  sunColor: {r: 1, g: 0.88, b: 0.72, a: 1}
+  sunIntensity: 1.24
+  roadTint: {r: 0.21, g: 0.19, b: 0.17, a: 1}
+  lengthKm: 15
+  baseDemandMultiplier: 1.2
+  roadWearFactor: 1.35
+  requiresAcStrictly: 0
+  supportsShortRouting: 1
+  baseFareKz: 300

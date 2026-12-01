@@ -414,6 +414,54 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!1 &832016264
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 832016266}
+  - component: {fileID: 832016265}
+  m_Layer: 0
+  m_Name: UgsServicesHost
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!114 &832016265
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 832016264}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 1206da71a6fb72945a4c5cd32707d753, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Quadradinho.Networking::Quadradinho.Networking.UgsBootstrapBehaviour
+  leaderboardId: luanda_company_networth
+  cloudModuleName: QuadradinhoCloud
+  cloudSaveKey: quadradinho_company_state_v1
+  cloudCodeModuleDeployed: 0
+--- !u!4 &832016266
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 832016264}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1 &1386158332
 GameObject:
   m_ObjectHideFlags: 0
@@ -558,6 +606,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Quadradinho.UI::Quadradinho.UI.GarageManagementController
   vehicleCatalog: {fileID: 11400000, guid: 8068a679efe61bf49aa6933812592b5b, type: 2}
   crewCatalog: {fileID: 11400000, guid: 7b85a2cac52c6954ba9ccdd78edbd5ab, type: 2}
+  corridorCatalog: {fileID: 11400000, guid: 59793f3de738f3f4a879aebccbd36867, type: 2}
   roadSceneName: 02_Luanda_VerticalSlice
   baseSafeMarginPx: 20
 --- !u!1931382934 &1922235516
@@ -642,3 +691,4 @@ SceneRoots:
   - {fileID: 331022923}
   - {fileID: 177033675}
   - {fileID: 1922235517}
+  - {fileID: 832016266}

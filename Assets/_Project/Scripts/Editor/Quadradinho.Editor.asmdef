@@ -6,9 +6,12 @@
     "Quadradinho.Economy",
     "Quadradinho.Vehicles",
     "Quadradinho.World",
+    "Quadradinho.Networking",
     "Quadradinho.UI",
     "Unity.InputSystem",
     "Unity.Cinemachine",
+    "Unity.Mathematics",
+    "Unity.Splines",
     "Unity.RenderPipelines.Universal.Runtime"
   ],
   "includePlatforms": [

@@ -271,6 +271,15 @@
     color: var(--color-text-primary);
 }
 
+.corridor-ticker-label {
+    font-size: 12px;
+    color: #93C5FD;
+    white-space: normal;
+    max-width: 480px;
+    margin-bottom: 4px;
+    -unity-text-align: middle-right;
+}
+
 .actions-buttons-row {
     flex-direction: row;
     align-items: center;

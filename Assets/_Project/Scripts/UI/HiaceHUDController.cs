@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.SceneManagement;
@@ -85,6 +86,7 @@ namespace Quadradinho.UI
         private Label _tripCostLabel;
         private Label _dailyProjectionLabel;
         private Label _clockLabel;
+        private Label _corridorTickerLabel;
         private Label _routeRevenueLabel;
         private Label _stopNoticeLabel;
         private Label _passengersBtnLabel;
@@ -357,6 +359,7 @@ namespace Quadradinho.UI
             _tripCostLabel = root.Q<Label>("tripCostLabel");
             _dailyProjectionLabel = root.Q<Label>("dailyProjectionLabel");
             _clockLabel = root.Q<Label>("clockLabel");
+            _corridorTickerLabel = root.Q<Label>("corridorTickerLabel");
             _routeRevenueLabel = root.Q<Label>("routeRevenueLabel");
             _stopNoticeLabel = root.Q<Label>("stopNoticeLabel");
             _passengersBtnLabel = root.Q<Label>("passengersBtnLabel");
@@ -514,19 +517,44 @@ namespace Quadradinho.UI
 
         public void HandleCloseDayClicked()
         {
-            DailyClosureResult closure = boardingResolver != null
-                ? boardingResolver.CompleteOperationalDay()
-                : (conductorBehavior != null
-                    ? conductorBehavior.BuildDailyClosureResult()
-                    : DailyClosureService.ComputeReferenceDayClosure(
-                        fuelSystem != null && fuelSystem.ActiveSpec != null ? fuelSystem.ActiveSpec.fuelType : FuelType.Diesel,
-                        fuelSystem != null && fuelSystem.ActiveSpec != null ? fuelSystem.ActiveSpec.urbanConsumptionLitersPer100Km : 11.5,
-                        default,
-                        default));
+            if (boardingResolver != null)
+            {
+                Task<AuthoritativeDayClosureOutcome> task = boardingResolver.CompleteOperationalDayAsync();
+                if (task.IsCompletedSuccessfully)
+                {
+                    AuthoritativeDayClosureOutcome outcome = task.Result;
+                    PresentClosureModal(outcome.EffectiveClosure, outcome.EventsPtAo);
+                }
+                else
+                {
+                    _ = AwaitClosureModalAsync(task);
+                }
+                return;
+            }
 
+            DailyClosureResult closure = conductorBehavior != null
+                ? conductorBehavior.BuildDailyClosureResult()
+                : DailyClosureService.ComputeReferenceDayClosure(
+                    fuelSystem != null && fuelSystem.ActiveSpec != null ? fuelSystem.ActiveSpec.fuelType : FuelType.Diesel,
+                    fuelSystem != null && fuelSystem.ActiveSpec != null ? fuelSystem.ActiveSpec.urbanConsumptionLitersPer100Km : 11.5,
+                    default,
+                    default);
+
+            PresentClosureModal(closure, null);
+        }
+
+        private async Task AwaitClosureModalAsync(Task<AuthoritativeDayClosureOutcome> task)
+        {
+            AuthoritativeDayClosureOutcome outcome = await task;
+            if (this == null) return;
+            PresentClosureModal(outcome.EffectiveClosure, outcome.EventsPtAo);
+        }
+
+        private void PresentClosureModal(in DailyClosureResult closure, IReadOnlyList<string> eventsPtAo)
+        {
             if (_closureModal != null && _closureModalBody != null)
             {
-                _closureModalBody.text = GarageManagementController.FormatClosureText(closure, null);
+                _closureModalBody.text = GarageManagementController.FormatClosureText(in closure, eventsPtAo);
                 _closureModal.style.display = DisplayStyle.Flex;
             }
         }
@@ -564,7 +592,7 @@ namespace Quadradinho.UI
 
             if (_fuelPriceLabel != null)
             {
-                _fuelPriceLabel.text = $"{spec.GetFuelPricePerLiterKz():0} Kz/L";
+                _fuelPriceLabel.text = $"{fuelSystem.EffectiveFuelPricePerLiterKz:0} Kz/L";
                 _fuelPriceLabel.EnableInClassList(PetrolClass, isPetrol);
                 _fuelPriceLabel.EnableInClassList(DieselClass, !isPetrol);
             }
@@ -593,7 +621,15 @@ namespace Quadradinho.UI
             if (_clockLabel != null)
             {
                 string timeText = gameClock != null ? gameClock.FormatClock() : "06:30";
-                _clockLabel.text = $"{timeText} • CIRCUITO CENTRAL";
+                string corridorLabel = boardingResolver != null
+                    ? boardingResolver.ActiveCorridorDisplayName.ToUpperInvariant()
+                    : MarketSimulationEngine.GetCorridor(CompanyFleetSession.SelectedCorridor).DisplayName.ToUpperInvariant();
+                _clockLabel.text = $"{timeText} • {corridorLabel}";
+            }
+
+            if (_corridorTickerLabel != null)
+            {
+                _corridorTickerLabel.text = CompanyFleetSession.CurrentMarketShock.RadioHeadlinePtAo;
             }
 
             if (_passengersBtnLabel != null)

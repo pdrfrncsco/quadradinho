@@ -1,0 +1,24 @@
+{
+  "name": "Quadradinho.Networking",
+  "rootNamespace": "Quadradinho.Networking",
+  "references": [
+    "Quadradinho.Core",
+    "Quadradinho.Economy",
+    "Quadradinho.Vehicles",
+    "Unity.Services.Core",
+    "Unity.Services.Authentication",
+    "Unity.Services.CloudCode",
+    "Unity.Services.CloudSave",
+    "Unity.Services.Economy",
+    "Unity.Services.Leaderboards"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

@@ -77,6 +77,21 @@
     color: var(--g-text);
 }
 
+.ugs-badge {
+    font-size: 11px;
+    color: #93C5FD;
+    background-color: rgba(14, 107, 168, 0.25);
+    border-radius: 5px;
+    padding: 2px 8px;
+    margin-top: 3px;
+    align-self: flex-start;
+}
+
+.ugs-badge-cloud {
+    color: #6EE7B7;
+    background-color: rgba(16, 185, 129, 0.25);
+}
+
 .balance-and-cta {
     flex-direction: row;
     align-items: center;
@@ -126,20 +141,22 @@
 
 .tabs-bar {
     flex-direction: row;
-    margin-bottom: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
 }
 
 .tab-btn {
     flex-grow: 1;
     background-color: var(--g-surface);
     color: var(--g-muted);
-    font-size: 14px;
+    font-size: 13px;
     -unity-font-style: bold;
     border-radius: 8px;
     border-width: 1px;
     border-color: var(--g-border);
-    padding: 10px 12px;
-    margin-right: 8px;
+    padding: 9px 11px;
+    margin-right: 6px;
+    margin-bottom: 6px;
 }
 
 .tab-btn-last {
@@ -435,4 +452,105 @@
     color: var(--g-text);
     white-space: normal;
     margin-bottom: 16px;
+}
+
+.radio-ticker-card {
+    background-color: rgba(245, 158, 11, 0.14);
+    border-color: rgba(245, 158, 11, 0.45);
+    border-left-width: 4px;
+}
+
+.corridor-card-active {
+    border-color: var(--g-green);
+    border-width: 2px;
+    background-color: rgba(16, 185, 129, 0.14);
+}
+
+.badges-row {
+    flex-direction: row;
+    flex-wrap: wrap;
+    margin-top: 6px;
+}
+
+.tag-pill {
+    font-size: 11px;
+    -unity-font-style: bold;
+    color: #CBD5E1;
+    background-color: rgba(255, 255, 255, 0.10);
+    border-radius: 5px;
+    padding: 2px 7px;
+    margin-right: 6px;
+    margin-bottom: 4px;
+}
+
+.tag-pill-ok {
+    color: #6EE7B7;
+    background-color: rgba(16, 185, 129, 0.22);
+}
+
+.tag-pill-warn {
+    color: #FCD34D;
+    background-color: rgba(245, 158, 11, 0.22);
+}
+
+.league-row {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    background-color: var(--g-surface-alt);
+    border-radius: 7px;
+    border-width: 1px;
+    border-color: var(--g-border);
+    padding: 7px 10px;
+    margin-bottom: 5px;
+}
+
+.league-row-player {
+    border-color: var(--g-green);
+    border-width: 2px;
+    background-color: rgba(16, 185, 129, 0.18);
+}
+
+.league-row-ugs {
+    border-color: var(--g-blue-bright);
+    background-color: rgba(33, 150, 243, 0.16);
+}
+
+.league-col-rank {
+    width: 44px;
+    font-size: 13px;
+    -unity-font-style: bold;
+    color: var(--g-amber);
+}
+
+.league-col-name {
+    flex-grow: 1;
+    flex-shrink: 1;
+    font-size: 13px;
+    -unity-font-style: bold;
+    color: var(--g-text);
+    margin-right: 8px;
+}
+
+.league-col-corridor {
+    width: 150px;
+    font-size: 11px;
+    color: var(--g-muted);
+    margin-right: 8px;
+}
+
+.league-col-networth {
+    width: 145px;
+    font-size: 13px;
+    -unity-font-style: bold;
+    color: var(--g-green);
+    -unity-text-align: middle-right;
+    margin-right: 8px;
+}
+
+.league-col-share {
+    width: 62px;
+    font-size: 12px;
+    color: #93C5FD;
+    -unity-text-align: middle-right;
 }

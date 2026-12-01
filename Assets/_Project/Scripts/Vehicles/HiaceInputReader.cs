@@ -16,6 +16,7 @@ namespace Quadradinho.Vehicles
         [SerializeField]
         private string actionMapName = "Driving";
 
+        private InputActionAsset _runtimeAsset;
         private InputActionMap _drivingMap;
         private InputAction _steerAction;
         private InputAction _throttleAction;
@@ -81,10 +82,20 @@ namespace Quadradinho.Vehicles
 
         private void OnDestroy()
         {
-            if (_ownsRuntimeActions && _drivingMap != null)
+            if (_ownsRuntimeActions)
             {
-                _drivingMap.Dispose();
-                _drivingMap = null;
+                _drivingMap?.Disable();
+                if (_runtimeAsset != null)
+                {
+                    Destroy(_runtimeAsset);
+                    _runtimeAsset = null;
+                    _drivingMap = null;
+                }
+                else if (_drivingMap != null)
+                {
+                    _drivingMap.Dispose();
+                    _drivingMap = null;
+                }
             }
         }
 
@@ -141,9 +152,17 @@ namespace Quadradinho.Vehicles
 
         private void InitializeActions()
         {
+            if (_drivingMap != null)
+            {
+                return;
+            }
+
             if (inputActions != null)
             {
-                _drivingMap = inputActions.FindActionMap(actionMapName, throwIfNotFound: false);
+                // Clone per-instance so player + rival vehicles or tests never mutate shared asset state.
+                _runtimeAsset = Instantiate(inputActions);
+                _drivingMap = _runtimeAsset.FindActionMap(actionMapName, throwIfNotFound: false);
+                _ownsRuntimeActions = true;
             }
 
             if (_drivingMap == null)

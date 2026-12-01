@@ -1,0 +1,35 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: a09e0b24116ad2346bb5b0d9eb9a9daa, type: 3}
+  m_Name: Corridor_03_CorredorSulClassico
+  m_EditorClassIdentifier: Quadradinho.World::Quadradinho.World.RouteCorridorSO
+  corridorId: 3
+  corridorKey: 03_Corredor_Sul_Classico
+  displayName: "03 \u2022 Corredor Sul Cl\xE1ssico"
+  stopsSummaryPtAo: "Aeroporto 4 de Fev / Gamek \u2194 Benfica (Av. 21 de Janeiro)"
+  tacticalNotesPtAo: "Arena do dilema das 'linhas curtas': fraccionar em 3 tro\xE7os d\xE1 caixa imediato mas destr\xF3i reputa\xE7\xE3o."
+  stopNames:
+  - Aeroporto / Gamek
+  - Golfe 2 / Camama
+  - Morro Bento
+  - Terminal de Benfica
+  startHour: 7.5
+  sunElevationDeg: 58
+  sunColor: {r: 1, g: 0.93, b: 0.84, a: 1}
+  sunIntensity: 1.4
+  roadTint: {r: 0.18, g: 0.19, b: 0.21, a: 1}
+  lengthKm: 17.5
+  baseDemandMultiplier: 1.15
+  roadWearFactor: 1.1
+  requiresAcStrictly: 0
+  supportsShortRouting: 1
+  baseFareKz: 300

@@ -28,9 +28,11 @@ namespace Quadradinho.World
         private Material _rushMat;
         private Material _budgetMat;
         private float _replenishTimer;
+        private float _externalDemandMultiplier = 1f;
 
         public int WaitingCount { get; private set; }
         public BusStopSO StopSpec => stopSpec;
+        public float ExternalDemandMultiplier => _externalDemandMultiplier;
 
         private void Awake()
         {
@@ -113,24 +115,30 @@ namespace Quadradinho.World
             }
         }
 
+        public void SetExternalDemandMultiplier(float multiplier)
+        {
+            _externalDemandMultiplier = Mathf.Clamp(multiplier, 0.35f, 2.5f);
+            SeedInitialQueue();
+        }
+
         private float ComputeDemandMultiplier()
         {
             if (stopSpec == null || gameClock == null)
             {
-                return 1f;
+                return _externalDemandMultiplier;
             }
 
+            float baseMult = 1f;
             if (gameClock.IsPost18hShift)
             {
-                return Mathf.Max(stopSpec.peakHourDemandMultiplier, 1.85f);
+                baseMult = Mathf.Max(stopSpec.peakHourDemandMultiplier, 1.85f);
             }
-
-            if (gameClock.IsPeakTrafficHour)
+            else if (gameClock.IsPeakTrafficHour)
             {
-                return stopSpec.peakHourDemandMultiplier;
+                baseMult = stopSpec.peakHourDemandMultiplier;
             }
 
-            return 1f;
+            return baseMult * _externalDemandMultiplier;
         }
 
         private void RebuildVisualProxies()

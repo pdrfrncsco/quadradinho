@@ -6,6 +6,7 @@
     "Quadradinho.Economy",
     "Quadradinho.Vehicles",
     "Quadradinho.World",
+    "Quadradinho.Networking",
     "Quadradinho.UI",
     "Unity.InputSystem",
     "UnityEngine.TestRunner",

@@ -54,6 +54,7 @@
                     <ui:VisualElement class="clock-row">
                         <ui:Label name="clockLabel" text="06:30 • CIRCUITO CENTRAL" class="clock-label" />
                     </ui:VisualElement>
+                    <ui:Label name="corridorTickerLabel" text="Rádio Luanda: Circulação normal nos 6 corredores." class="corridor-ticker-label" />
                     <ui:Label name="routeRevenueLabel" text="Qualidade 72/100 • 0 Corridas • 0 Kz" class="route-revenue-label" />
                     <ui:VisualElement class="actions-buttons-row">
                         <ui:Button name="passengersButton" class="hud-action-btn hud-action-btn-first">

@@ -184,7 +184,8 @@ namespace Quadradinho.Vehicles
                 finesKz: DailyFinesKz,
                 driver: _driverContract,
                 conductor: _conductorContract,
-                actualFuelLitersOverride: actualLiters);
+                actualFuelLitersOverride: actualLiters,
+                fuelPricePerLiterOverrideKz: fuelSystem != null ? fuelSystem.EffectiveFuelPricePerLiterKz : (decimal?)null);
 
             return DailyClosureService.ComputeClosure(in input);
         }

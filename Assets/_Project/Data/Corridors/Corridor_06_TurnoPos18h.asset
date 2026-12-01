@@ -1,0 +1,35 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: a09e0b24116ad2346bb5b0d9eb9a9daa, type: 3}
+  m_Name: Corridor_06_TurnoPos18h
+  m_EditorClassIdentifier: Quadradinho.World::Quadradinho.World.RouteCorridorSO
+  corridorId: 6
+  corridorKey: 06_Turno_Pos18h
+  displayName: "06 \u2022 Turno P\xF3s-18h00"
+  stopsSummaryPtAo: "Congolenses / Mutamba \u2194 Periferias (Benfica / Viana / Cacuaco)"
+  tacticalNotesPtAo: "Excesso extremo de procura quando rivais recolhem \xE0s 18h00; 100% ocupa\xE7\xE3o + b\xF3nus reputa\xE7\xE3o."
+  stopNames:
+  - "Congolenses P\xF3s-18h"
+  - Mutamba Nocturna
+  - Benfica / Viana Express
+  - Periferia Nocturna
+  startHour: 18
+  sunElevationDeg: 12
+  sunColor: {r: 0.56, g: 0.67, b: 0.92, a: 1}
+  sunIntensity: 0.58
+  roadTint: {r: 0.1, g: 0.12, b: 0.18, a: 1}
+  lengthKm: 16
+  baseDemandMultiplier: 1.6
+  roadWearFactor: 1.25
+  requiresAcStrictly: 0
+  supportsShortRouting: 0
+  baseFareKz: 300

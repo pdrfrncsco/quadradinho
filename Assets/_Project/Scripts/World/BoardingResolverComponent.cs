@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using UnityEngine;
 using Quadradinho.Core;
 using Quadradinho.Economy;
@@ -8,16 +9,23 @@ using Quadradinho.Vehicles;
 namespace Quadradinho.World
 {
     /// <summary>
-    /// Coordinates all bus stops along the active corridor and links the player vehicle's
-    /// road shift to <see cref="CompanyFleetSession"/> and End-of-Day closure flow.
+    /// Coordinates all bus stops along the active corridor (any of the 6 Luanda corridors),
+    /// applies finite PvP corridor demand + IRDP fuel/market shocks + atmosphere,
+    /// and routes end-of-day closure through <see cref="CompanyFleetSession.SubmitOperationalDayAsync"/>.
     /// </summary>
     public sealed class BoardingResolverComponent : MonoBehaviour
     {
+        [SerializeField]
+        private CorridorCatalogSO corridorCatalog;
+
         [SerializeField]
         private string corridorName = "01_Circuito_Central";
 
         [SerializeField]
         private LuandaGameClock gameClock;
+
+        [SerializeField]
+        private Light directionalSunLight;
 
         [SerializeField]
         private AIConductorBehavior playerConductor;
@@ -32,6 +40,7 @@ namespace Quadradinho.World
         private StopZoneController[] stops = Array.Empty<StopZoneController>();
 
         public string CorridorName => corridorName;
+        public string ActiveCorridorDisplayName { get; private set; } = "01 • Circuito Central";
         public string LastStatusBannerPtAo { get; private set; } = "Circuito Central activo — pare nas paragens para embarcar.";
         public IReadOnlyList<StopZoneController> Stops => stops;
 
@@ -43,6 +52,10 @@ namespace Quadradinho.World
             if (stops == null || stops.Length == 0)
             {
                 stops = FindObjectsByType<StopZoneController>();
+            }
+            if (directionalSunLight == null)
+            {
+                directionalSunLight = FindAnyObjectByType<Light>();
             }
         }
 
@@ -58,6 +71,7 @@ namespace Quadradinho.World
 
         private void Start()
         {
+            ApplyActiveCorridorConfiguration();
             SyncPlayerVehicleFromCompanySession();
         }
 
@@ -66,7 +80,9 @@ namespace Quadradinho.World
             AIConductorBehavior conductor,
             HiaceFuelSystem fuelSystem,
             VehicleQualityComponent quality,
-            StopZoneController[] corridorStops)
+            StopZoneController[] corridorStops,
+            CorridorCatalogSO catalog = null,
+            Light sunLight = null)
         {
             SubscribeStops(false);
             gameClock = clock;
@@ -74,22 +90,76 @@ namespace Quadradinho.World
             playerFuelSystem = fuelSystem;
             playerQuality = quality;
             stops = corridorStops ?? Array.Empty<StopZoneController>();
+            if (catalog != null) corridorCatalog = catalog;
+            if (sunLight != null) directionalSunLight = sunLight;
             SubscribeStops(true);
+            ApplyActiveCorridorConfiguration();
             SyncPlayerVehicleFromCompanySession();
         }
 
-        private void SubscribeStops(bool subscribe)
+        public void ApplyActiveCorridorConfiguration()
         {
-            if (stops == null) return;
-            for (int i = 0; i < stops.Length; i++)
+            LuandaCorridorId corridorId = CompanyFleetSession.SelectedCorridor;
+            CorridorDefinition def = MarketSimulationEngine.GetCorridor(corridorId);
+            ActiveMarketShock shock = CompanyFleetSession.CurrentMarketShock;
+            corridorName = def.Key;
+            ActiveCorridorDisplayName = def.DisplayName;
+
+            RouteCorridorSO corridorSo = corridorCatalog != null ? corridorCatalog.FindById(corridorId) : null;
+
+            // Compute PvP finite corridor demand (Mechanic 6)
+            Dictionary<LuandaCorridorId, int> dist = CompanyFleetSession.League.GetCorridorDistribution(
+                corridorId, CompanyFleetSession.Garage.Fleet.Count);
+            int competingFleets = dist.TryGetValue(corridorId, out int c) ? c : 12;
+
+            double finiteDemandMult = MarketSimulationEngine.ComputeCorridorOccupancyMultiplier(
+                def,
+                CompanyFleetSession.ActiveVehicle,
+                competingFleets,
+                in shock);
+
+            if (gameClock != null)
             {
-                if (stops[i] == null) continue;
-                stops[i].OnPlayerBoardingResolved -= HandlePlayerBoarding;
-                if (subscribe)
+                float startHour = corridorSo != null ? corridorSo.startHour : def.DefaultStartHour;
+                gameClock.SetHour(startHour);
+            }
+
+            if (directionalSunLight != null && corridorSo != null)
+            {
+                directionalSunLight.color = corridorSo.sunColor;
+                directionalSunLight.intensity = corridorSo.sunIntensity;
+                directionalSunLight.transform.rotation = Quaternion.Euler(corridorSo.sunElevationDeg, -32f, 0f);
+            }
+
+            if (stops != null)
+            {
+                for (int i = 0; i < stops.Length; i++)
                 {
-                    stops[i].OnPlayerBoardingResolved += HandlePlayerBoarding;
+                    StopZoneController stop = stops[i];
+                    if (stop == null) continue;
+
+                    string customStopName = corridorSo != null && corridorSo.stopNames != null && i < corridorSo.stopNames.Length
+                        ? corridorSo.stopNames[i]
+                        : (stop.StopSpec != null ? stop.StopSpec.displayName : $"Paragem {i + 1}");
+
+                    decimal fare = corridorSo != null && corridorSo.baseFareKz > 0
+                        ? corridorSo.baseFareKz
+                        : def.RecommendedFareKz;
+
+                    stop.SetCorridorOverrides(customStopName, fare);
+                    stop.Spawner?.SetExternalDemandMultiplier((float)finiteDemandMult);
                 }
             }
+
+            if (playerFuelSystem != null && playerFuelSystem.ActiveSpec != null)
+            {
+                decimal shockedPrice = MarketSimulationEngine.GetEffectiveFuelPriceKz(
+                    playerFuelSystem.ActiveSpec.fuelType, in shock);
+                playerFuelSystem.SetDynamicFuelPriceOverride(shockedPrice);
+            }
+
+            LastStatusBannerPtAo = $"{def.DisplayName} ({competingFleets} companhias) • {shock.RadioHeadlinePtAo}";
+            OnStatusBannerUpdated?.Invoke(LastStatusBannerPtAo);
         }
 
         public void SyncPlayerVehicleFromCompanySession()
@@ -107,6 +177,10 @@ namespace Quadradinho.World
                 {
                     playerFuelSystem.ApplySpec(spec, preserveFuelRatio: false);
                 }
+
+                ActiveMarketShock shock = CompanyFleetSession.CurrentMarketShock;
+                decimal shockedPrice = MarketSimulationEngine.GetEffectiveFuelPriceKz(active.Catalog.FuelType, in shock);
+                playerFuelSystem.SetDynamicFuelPriceOverride(shockedPrice);
             }
 
             if (playerQuality != null)
@@ -116,37 +190,70 @@ namespace Quadradinho.World
 
             if (playerConductor != null)
             {
-                playerConductor.AssignCrew(active.AssignedDriver, active.AssignedConductor);
+                playerConductor.AssignCrew(
+                    active.AssignedDriver,
+                    active.AssignedConductor,
+                    MarketSimulationEngine.GetPatraoTargetForLevel(CompanyFleetSession.ActiveClosureLevel));
             }
         }
 
         /// <summary>
-        /// Triggers End-of-Day closure: builds the <see cref="DailyClosureResult"/> from road telemetry,
-        /// persists into <see cref="CompanyFleetSession"/>, advances AI fleet + crew retention,
-        /// and broadcasts the summary to UI.
+        /// Submits End-of-Day closure asynchronously via <see cref="CompanyFleetSession.SubmitOperationalDayAsync"/>.
+        /// Resolves immediately in-frame when running against LocalAuthoritativeGateway.
+        /// </summary>
+        public async Task<AuthoritativeDayClosureOutcome> CompleteOperationalDayAsync()
+        {
+            DailyClosureResult roadClosure = BuildRoadClosureSnapshot();
+            double playerKm = playerFuelSystem != null ? playerFuelSystem.DistanceTraveledKm : 0.0;
+
+            AuthoritativeDayClosureOutcome outcome =
+                await CompanyFleetSession.SubmitOperationalDayAsync(roadClosure, playerKm);
+            FinalizeDayPostSubmit(outcome);
+            return outcome;
+        }
+
+        /// <summary>
+        /// Synchronous helper returning immediately when local fallback completes synchronously.
         /// </summary>
         public DailyClosureResult CompleteOperationalDay()
         {
-            DailyClosureResult closure = playerConductor != null
+            Task<AuthoritativeDayClosureOutcome> task = CompleteOperationalDayAsync();
+            return task.IsCompletedSuccessfully
+                ? task.Result.EffectiveClosure
+                : BuildRoadClosureSnapshot();
+        }
+
+        private DailyClosureResult BuildRoadClosureSnapshot()
+        {
+            return playerConductor != null
                 ? playerConductor.BuildDailyClosureResult()
                 : DailyClosureService.ComputeReferenceDayClosure(
                     FuelType.Diesel,
                     LuandaEconomyConstants.Hiace2KdDieselUrbanLitersPer100Km,
                     default,
                     default);
+        }
 
-            double playerKm = playerFuelSystem != null ? playerFuelSystem.DistanceTraveledKm : 0.0;
-            List<string> fleetEvents = CompanyFleetSession.Garage.FinalizeOperationalDay(
-                CompanyFleetSession.ActiveVehicleInstanceId,
-                in closure,
-                playerKm);
-
-            CompanyFleetSession.RecordLastClosure(in closure);
+        private void FinalizeDayPostSubmit(AuthoritativeDayClosureOutcome outcome)
+        {
             playerConductor?.ResetDailyLog();
             playerFuelSystem?.ResetTripCounters();
+            ApplyActiveCorridorConfiguration();
+            OnDayClosed?.Invoke(outcome.EffectiveClosure, outcome.EventsPtAo);
+        }
 
-            OnDayClosed?.Invoke(closure, fleetEvents);
-            return closure;
+        private void SubscribeStops(bool subscribe)
+        {
+            if (stops == null) return;
+            for (int i = 0; i < stops.Length; i++)
+            {
+                if (stops[i] == null) continue;
+                stops[i].OnPlayerBoardingResolved -= HandlePlayerBoarding;
+                if (subscribe)
+                {
+                    stops[i].OnPlayerBoardingResolved += HandlePlayerBoarding;
+                }
+            }
         }
 
         private void HandlePlayerBoarding(string stopName, int boardedCount, int qualityIndex)

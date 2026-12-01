@@ -4,7 +4,8 @@
   "references": [
     "Quadradinho.Core",
     "Quadradinho.Economy",
-    "Quadradinho.Vehicles"
+    "Quadradinho.Vehicles",
+    "Unity.Splines"
   ],
   "includePlatforms": [],
   "excludePlatforms": [],

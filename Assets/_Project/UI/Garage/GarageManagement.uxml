@@ -13,6 +13,7 @@
                     <ui:VisualElement class="brand-texts">
                         <ui:Label text="GARAGEM QUADRADINHO • LUANDA" class="company-eyebrow" />
                         <ui:Label name="companySummaryLabel" text="Dia 1 • Frota: 1 Viatura" class="company-title" />
+                        <ui:Label name="ugsStatusBadge" text="Gateway: Simulador Local Autoritativo" class="ugs-badge" />
                     </ui:VisualElement>
                 </ui:VisualElement>
 
@@ -28,10 +29,12 @@
             <!-- Navigation Tabs -->
             <ui:VisualElement name="tabsBar" class="tabs-bar">
                 <ui:Button name="tabFleetBtn" text="Frota &amp; Qualidade" class="tab-btn tab-btn-active" />
-                <ui:Button name="tabMarketBtn" text="Mercado AngoCarro (Tiers 1–4)" class="tab-btn" />
-                <ui:Button name="tabWorkshopBtn" text="Oficinas (Estalagem vs. Oficial)" class="tab-btn" />
+                <ui:Button name="tabMarketBtn" text="Mercado AngoCarro" class="tab-btn" />
+                <ui:Button name="tabWorkshopBtn" text="Oficinas" class="tab-btn" />
                 <ui:Button name="tabCrewBtn" text="Tripulação IA" class="tab-btn" />
-                <ui:Button name="tabComplianceBtn" text="Conformidade POT / AGT / SORCA" class="tab-btn tab-btn-last" />
+                <ui:Button name="tabComplianceBtn" text="Legalização POT/AGT" class="tab-btn" />
+                <ui:Button name="tabCorridorsBtn" text="Corredores &amp; Mercado (6)" class="tab-btn" />
+                <ui:Button name="tabLeagueBtn" text="Liga de Luanda (60)" class="tab-btn tab-btn-last" />
             </ui:VisualElement>
 
             <!-- Main Two-Column Content -->

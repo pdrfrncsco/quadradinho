@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.UIElements;
 using Quadradinho.Economy;
 using Quadradinho.Vehicles;
+using Quadradinho.World;
 
 namespace Quadradinho.UI
 {
@@ -23,7 +25,9 @@ namespace Quadradinho.UI
             Market = 1,
             Workshop = 2,
             Crew = 3,
-            Compliance = 4
+            Compliance = 4,
+            Corridors = 5,
+            League = 6
         }
 
         [Header("Catálogos & Cenas")]
@@ -32,6 +36,9 @@ namespace Quadradinho.UI
 
         [SerializeField]
         private CrewCatalogSO crewCatalog;
+
+        [SerializeField]
+        private CorridorCatalogSO corridorCatalog;
 
         [SerializeField]
         private string roadSceneName = "02_Luanda_VerticalSlice";
@@ -43,7 +50,7 @@ namespace Quadradinho.UI
         private int _lastReloadVersion = -1;
         private GarageTab _activeTab = GarageTab.Fleet;
         private string _selectedVehicleId;
-        private string _feedbackMessage = "Gerência pronta — escolha uma viatura ou expanda a frota.";
+        private string _feedbackMessage = "Gerência pronta — escolha uma viatura, corredor ou consulte a Liga.";
 
         private Rect _lastSafeArea;
         private Vector2Int _lastScreenSize;
@@ -51,6 +58,7 @@ namespace Quadradinho.UI
 
         private VisualElement _safeAreaContainer;
         private Label _companySummaryLabel;
+        private Label _ugsStatusBadge;
         private Label _balanceLabel;
         private Button _driveCorridorBtn;
 
@@ -59,6 +67,8 @@ namespace Quadradinho.UI
         private Button _tabWorkshopBtn;
         private Button _tabCrewBtn;
         private Button _tabComplianceBtn;
+        private Button _tabCorridorsBtn;
+        private Button _tabLeagueBtn;
 
         private ScrollView _fleetScrollView;
         private ScrollView _tabContentScroll;
@@ -112,8 +122,14 @@ namespace Quadradinho.UI
 
         public void ConfigureCatalogs(VehicleCatalogSO vehicles, CrewCatalogSO crew)
         {
+            ConfigureCatalogs(vehicles, crew, corridorCatalog);
+        }
+
+        public void ConfigureCatalogs(VehicleCatalogSO vehicles, CrewCatalogSO crew, CorridorCatalogSO corridors)
+        {
             vehicleCatalog = vehicles;
             crewCatalog = crew;
+            if (corridors != null) corridorCatalog = corridors;
             CompanyFleetSession.Initialize(vehicleCatalog, crewCatalog);
             _selectedVehicleId = CompanyFleetSession.ActiveVehicleInstanceId;
             RefreshAll();
@@ -153,7 +169,7 @@ namespace Quadradinho.UI
             if (CompanyFleetSession.LastClosureResult.HasValue)
             {
                 DailyClosureResult res = CompanyFleetSession.LastClosureResult.Value;
-                ShowClosureSummaryModal(FormatClosureText(res, null));
+                ShowClosureSummaryModal(FormatClosureText(res, CompanyFleetSession.LastDayEventsPtAo));
             }
         }
 
@@ -161,6 +177,7 @@ namespace Quadradinho.UI
         {
             _safeAreaContainer = root.Q<VisualElement>("safeAreaContainer");
             _companySummaryLabel = root.Q<Label>("companySummaryLabel");
+            _ugsStatusBadge = root.Q<Label>("ugsStatusBadge");
             _balanceLabel = root.Q<Label>("balanceLabel");
             _driveCorridorBtn = root.Q<Button>("driveCorridorBtn");
 
@@ -169,6 +186,8 @@ namespace Quadradinho.UI
             _tabWorkshopBtn = root.Q<Button>("tabWorkshopBtn");
             _tabCrewBtn = root.Q<Button>("tabCrewBtn");
             _tabComplianceBtn = root.Q<Button>("tabComplianceBtn");
+            _tabCorridorsBtn = root.Q<Button>("tabCorridorsBtn");
+            _tabLeagueBtn = root.Q<Button>("tabLeagueBtn");
 
             _fleetScrollView = root.Q<ScrollView>("fleetScrollView");
             _tabContentScroll = root.Q<ScrollView>("tabContentScroll");
@@ -193,6 +212,8 @@ namespace Quadradinho.UI
             if (_tabWorkshopBtn != null) _tabWorkshopBtn.clicked += HandleTabWorkshop;
             if (_tabCrewBtn != null) _tabCrewBtn.clicked += HandleTabCrew;
             if (_tabComplianceBtn != null) _tabComplianceBtn.clicked += HandleTabCompliance;
+            if (_tabCorridorsBtn != null) _tabCorridorsBtn.clicked += HandleTabCorridors;
+            if (_tabLeagueBtn != null) _tabLeagueBtn.clicked += HandleTabLeague;
             if (_simulateDayBtn != null) _simulateDayBtn.clicked += HandleSimulateAiDayClicked;
             if (_closeModalBtn != null) _closeModalBtn.clicked += HandleCloseModalClicked;
         }
@@ -206,6 +227,8 @@ namespace Quadradinho.UI
             if (_tabWorkshopBtn != null) _tabWorkshopBtn.clicked -= HandleTabWorkshop;
             if (_tabCrewBtn != null) _tabCrewBtn.clicked -= HandleTabCrew;
             if (_tabComplianceBtn != null) _tabComplianceBtn.clicked -= HandleTabCompliance;
+            if (_tabCorridorsBtn != null) _tabCorridorsBtn.clicked -= HandleTabCorridors;
+            if (_tabLeagueBtn != null) _tabLeagueBtn.clicked -= HandleTabLeague;
             if (_simulateDayBtn != null) _simulateDayBtn.clicked -= HandleSimulateAiDayClicked;
             if (_closeModalBtn != null) _closeModalBtn.clicked -= HandleCloseModalClicked;
         }
@@ -215,6 +238,8 @@ namespace Quadradinho.UI
         private void HandleTabWorkshop() => SelectTab(GarageTab.Workshop);
         private void HandleTabCrew() => SelectTab(GarageTab.Crew);
         private void HandleTabCompliance() => SelectTab(GarageTab.Compliance);
+        private void HandleTabCorridors() => SelectTab(GarageTab.Corridors);
+        private void HandleTabLeague() => SelectTab(GarageTab.League);
 
         private void HandleCloseModalClicked()
         {
@@ -244,24 +269,45 @@ namespace Quadradinho.UI
         private void HandleSimulateAiDayClicked()
         {
             var emptyClosure = default(DailyClosureResult);
-            List<string> events = CompanyFleetSession.Garage.FinalizeOperationalDay(
-                activeVehicleInstanceId: null,
-                playerVehicleClosure: in emptyClosure,
-                playerDistanceKm: 0.0);
+            Task<AuthoritativeDayClosureOutcome> task =
+                CompanyFleetSession.SubmitOperationalDayAsync(emptyClosure, 0.0);
 
+            if (task.IsCompletedSuccessfully)
+            {
+                PresentSimulatedDayOutcome(task.Result);
+            }
+            else
+            {
+                _ = AwaitSimulatedDayOutcomeAsync(task);
+            }
+        }
+
+        private async Task AwaitSimulatedDayOutcomeAsync(Task<AuthoritativeDayClosureOutcome> task)
+        {
+            AuthoritativeDayClosureOutcome outcome = await task;
+            if (this == null) return;
+            PresentSimulatedDayOutcome(outcome);
+        }
+
+        private void PresentSimulatedDayOutcome(in AuthoritativeDayClosureOutcome outcome)
+        {
             var sb = new StringBuilder();
-            sb.AppendLine($"Dia {CompanyFleetSession.Garage.CurrentDayNumber} concluído.");
-            sb.AppendLine($"Novo Saldo: {CompanyFleetSession.Garage.CompanyBalanceKz:N0} Kz\n");
-            if (events.Count == 0)
+            sb.AppendLine($"Dia {outcome.NewDayNumber - 1} concluído • Ranking Liga: #{outcome.PlayerLeagueRank} ({outcome.PlayerMarketSharePercent:0.##}% quota)");
+            sb.AppendLine($"Novo Saldo: {outcome.NewCompanyBalanceKz:N0} Kz\n");
+
+            if (outcome.EventsPtAo == null || outcome.EventsPtAo.Count == 0)
             {
                 sb.AppendLine("Nenhuma viatura tem motorista IA atribuído. Vá ao separador 'Tripulação IA' para escalar motoristas.");
             }
             else
             {
-                for (int i = 0; i < events.Count; i++) sb.AppendLine("• " + events[i]);
+                for (int i = 0; i < outcome.EventsPtAo.Count; i++) sb.AppendLine("• " + outcome.EventsPtAo[i]);
             }
 
-            SetFeedback($"Dia avançado para Dia {CompanyFleetSession.Garage.CurrentDayNumber}.");
+            sb.AppendLine();
+            sb.AppendLine($"Previsão Dia {outcome.NewDayNumber}: {outcome.NextDayShock.RadioHeadlinePtAo}");
+
+            SetFeedback($"Dia avançado para Dia {outcome.NewDayNumber} • Ranking #{outcome.PlayerLeagueRank}.");
             ShowClosureSummaryModal(sb.ToString());
             RefreshAll();
         }
@@ -289,9 +335,26 @@ namespace Quadradinho.UI
                 }
             }
 
+            CorridorDefinition activeCorridor = MarketSimulationEngine.GetCorridor(CompanyFleetSession.SelectedCorridor);
+
             if (_companySummaryLabel != null)
             {
-                _companySummaryLabel.text = $"Dia {garage.CurrentDayNumber} • Frota: {garage.Fleet.Count} Viatura(s)";
+                _companySummaryLabel.text = $"Dia {garage.CurrentDayNumber} • Frota: {garage.Fleet.Count} Viatura(s) • {activeCorridor.DisplayName}";
+            }
+
+            if (_ugsStatusBadge != null)
+            {
+                IBackendEconomyGateway backend = CompanyFleetSession.Backend;
+                bool isCloud = backend.Mode == BackendGatewayMode.UnityGamingServicesCloudCode;
+                _ugsStatusBadge.text = isCloud
+                    ? $"UGS Cloud Online ({backend.PlayerId})"
+                    : "Gateway: Simulador Local (Pronto UGS Cloud)";
+                _ugsStatusBadge.EnableInClassList("ugs-badge-cloud", isCloud);
+            }
+
+            if (_driveCorridorBtn != null)
+            {
+                _driveCorridorBtn.text = $"Sair para a Via ({activeCorridor.DisplayName}) ▶";
             }
 
             if (_balanceLabel != null)
@@ -343,7 +406,8 @@ namespace Quadradinho.UI
                 title.AddToClassList("card-title");
                 card.Add(title);
 
-                string fuelName = v.Catalog.FuelType == FuelType.Petrol ? "Gasolina 300 Kz/L" : "Diesel 420 Kz/L";
+                decimal effPrice = MarketSimulationEngine.GetEffectiveFuelPriceKz(v.Catalog.FuelType, CompanyFleetSession.CurrentMarketShock);
+                string fuelName = v.Catalog.FuelType == FuelType.Petrol ? $"Gasolina {effPrice:0} Kz/L" : $"Diesel {effPrice:0} Kz/L";
                 string driverName = v.AssignedDriver.IsAssigned ? v.AssignedDriver.DisplayName : "Sem Motorista IA";
                 var sub = new Label($"{fuelName} • AC {(v.IsFunctionalAC ? "ON" : "OFF")} • {driverName}");
                 sub.AddToClassList("card-subtitle");
@@ -385,6 +449,8 @@ namespace Quadradinho.UI
             SetTabActive(_tabWorkshopBtn, _activeTab == GarageTab.Workshop);
             SetTabActive(_tabCrewBtn, _activeTab == GarageTab.Crew);
             SetTabActive(_tabComplianceBtn, _activeTab == GarageTab.Compliance);
+            SetTabActive(_tabCorridorsBtn, _activeTab == GarageTab.Corridors);
+            SetTabActive(_tabLeagueBtn, _activeTab == GarageTab.League);
         }
 
         private static void SetTabActive(Button btn, bool active)
@@ -415,6 +481,12 @@ namespace Quadradinho.UI
                 case GarageTab.Compliance:
                     BuildComplianceTab(selected);
                     break;
+                case GarageTab.Corridors:
+                    BuildCorridorsAndMarketTab();
+                    break;
+                case GarageTab.League:
+                    BuildLeagueTab();
+                    break;
             }
         }
 
@@ -425,8 +497,9 @@ namespace Quadradinho.UI
             int quality = v.ComputeQualityIndex();
             int estTrips = VehicleQualityIndex.EstimateDailyTrips(quality);
             decimal resale = v.ComputeResaleValueKz();
-            decimal dailyFuel220 = FuelConsumptionCalculator.ComputeNominalFuelCostKz(
-                v.Catalog.FuelType, v.Catalog.UrbanLitersPer100Km, LuandaEconomyConstants.ReferenceDailyDistanceKm);
+            decimal effPrice = MarketSimulationEngine.GetEffectiveFuelPriceKz(v.Catalog.FuelType, CompanyFleetSession.CurrentMarketShock);
+            decimal dailyFuel220 = Math.Round(
+                (decimal)((v.Catalog.UrbanLitersPer100Km / 100.0) * LuandaEconomyConstants.ReferenceDailyDistanceKm) * effPrice, 0);
 
             var metricsCard = new VisualElement();
             metricsCard.AddToClassList("panel-card");
@@ -541,15 +614,7 @@ namespace Quadradinho.UI
                 info.Add(sub);
 
                 VehicleCatalogEntry entry = spec.ToCatalogEntry();
-                var buyBtn = new Button(() =>
-                {
-                    GarageOperationResult res = CompanyFleetSession.Garage.PurchaseVehicle(entry, out FleetVehicleRecord bought);
-                    if (res.Success && bought != null)
-                    {
-                        _selectedVehicleId = bought.InstanceId;
-                    }
-                    ApplyResult(res);
-                })
+                var buyBtn = new Button(() => HandleBuyVehicleClicked(entry))
                 {
                     text = $"Comprar • {spec.purchasePriceKz:N0} Kz"
                 };
@@ -559,6 +624,37 @@ namespace Quadradinho.UI
                 card.Add(buyBtn);
                 _tabContentScroll.Add(card);
             }
+        }
+
+        private void HandleBuyVehicleClicked(VehicleCatalogEntry entry)
+        {
+            Task<BackendGatewayResult<GarageOperationResult>> task =
+                CompanyFleetSession.Backend.PurchaseVehicleAsync(CompanyFleetSession.Garage, entry);
+
+            if (task.IsCompletedSuccessfully)
+            {
+                FinalizePurchaseResult(task.Result.Payload);
+            }
+            else
+            {
+                _ = AwaitPurchaseResultAsync(task);
+            }
+        }
+
+        private async Task AwaitPurchaseResultAsync(Task<BackendGatewayResult<GarageOperationResult>> task)
+        {
+            BackendGatewayResult<GarageOperationResult> resp = await task;
+            if (this == null) return;
+            FinalizePurchaseResult(resp.Payload);
+        }
+
+        private void FinalizePurchaseResult(GarageOperationResult res)
+        {
+            if (res.Success && CompanyFleetSession.Garage.Fleet.Count > 0)
+            {
+                _selectedVehicleId = CompanyFleetSession.Garage.Fleet[CompanyFleetSession.Garage.Fleet.Count - 1].InstanceId;
+            }
+            ApplyResult(res);
         }
 
         private void BuildWorkshopTab(FleetVehicleRecord v)
@@ -680,6 +776,284 @@ namespace Quadradinho.UI
             AddComplianceCard(v.InstanceId, "IVM — Imposto sobre Veículos Motorizados (AGT)", snap.IvmTax);
             AddComplianceCard(v.InstanceId, "SORCA — Seguro Obrigatório Táxi Colectivo (ARSEG)", snap.SorcaInsurance);
             AddComplianceCard(v.InstanceId, "Inspecção Técnica Periódica", snap.TechnicalInspection);
+        }
+
+        private void BuildCorridorsAndMarketTab()
+        {
+            ActiveMarketShock shock = CompanyFleetSession.CurrentMarketShock;
+            LuandaCorridorId selectedCorridor = CompanyFleetSession.SelectedCorridor;
+            ClosureLevel closureLevel = CompanyFleetSession.ActiveClosureLevel;
+            ShortRoutePolicy shortPolicy = CompanyFleetSession.ActiveShortRoutePolicy;
+
+            // 1. Rádio Luanda & Choque IRDP Card
+            var radioCard = new VisualElement();
+            radioCard.AddToClassList("panel-card");
+            radioCard.AddToClassList("radio-ticker-card");
+            radioCard.Add(CreateHeading("RÁDIO LUANDA • CONJUNTURA DIÁRIA & IRDP"));
+            var headline = new Label(shock.RadioHeadlinePtAo);
+            headline.AddToClassList("card-title");
+            radioCard.Add(headline);
+            radioCard.Add(CreateSubtitle(
+                $"Preços Pump Hoje — Diesel: {shock.DieselPriceKz:N0} Kz/L • Gasolina: {shock.PetrolPriceKz:N0} Kz/L • " +
+                $"Procura Choque: {shock.DemandMultiplier:0.00}x • Desgaste Choque: {shock.WearMultiplier:0.00}x"));
+            _tabContentScroll.Add(radioCard);
+
+            // 2. Plano Táctico do Patrão (Fecho & Linhas Curtas)
+            var tacticsCard = new VisualElement();
+            tacticsCard.AddToClassList("panel-card");
+            tacticsCard.Add(CreateHeading("ESTRATÉGIA DO PATRÃO — NÍVEL DE FECHO & LINHAS CURTAS"));
+            tacticsCard.Add(CreateSubtitle(
+                $"Meta de Fecho Activa: {MarketSimulationEngine.GetPatraoTargetForLevel(closureLevel):N0} Kz/dia • " +
+                $"Política Rotas: {(shortPolicy == ShortRoutePolicy.FullRoute ? "Rota Integral (Honesto)" : "Encurtamento Tolerado (+Caixa / -Rep)")}"));
+
+            var closureRow = new VisualElement();
+            closureRow.AddToClassList("actions-wrap");
+            closureRow.Add(CreateTacticalButton(
+                "closureBtn_Conservative",
+                "Fecho Conservador (42.000 Kz)",
+                closureLevel == ClosureLevel.Conservative,
+                () =>
+                {
+                    CompanyFleetSession.SetOperationalPlan(selectedCorridor, ClosureLevel.Conservative, shortPolicy);
+                    SetFeedback("Fecho Conservador (42.000 Kz) definido — preserva mecânica e tripulação.");
+                }));
+            closureRow.Add(CreateTacticalButton(
+                "closureBtn_Standard",
+                "Fecho Padrão (50.000 Kz)",
+                closureLevel == ClosureLevel.Standard,
+                () =>
+                {
+                    CompanyFleetSession.SetOperationalPlan(selectedCorridor, ClosureLevel.Standard, shortPolicy);
+                    SetFeedback("Fecho Padrão (50.000 Kz) definido — referência Luanda 2026.");
+                }));
+            closureRow.Add(CreateTacticalButton(
+                "closureBtn_Aggressive",
+                "Fecho Agressivo (60.000 Kz)",
+                closureLevel == ClosureLevel.Aggressive,
+                () =>
+                {
+                    CompanyFleetSession.SetOperationalPlan(selectedCorridor, ClosureLevel.Aggressive, shortPolicy);
+                    SetFeedback("Fecho Agressivo (60.000 Kz) definido — caixa máximo (+25% desgaste).");
+                }));
+            tacticsCard.Add(closureRow);
+
+            var shortRow = new VisualElement();
+            shortRow.AddToClassList("actions-wrap");
+            shortRow.Add(CreateTacticalButton(
+                "shortPolicyBtn_Full",
+                "Rota Integral (Terminal a Terminal)",
+                shortPolicy == ShortRoutePolicy.FullRoute,
+                () =>
+                {
+                    CompanyFleetSession.SetOperationalPlan(selectedCorridor, closureLevel, ShortRoutePolicy.FullRoute);
+                    SetFeedback("Política de Rota Integral activa — evita multas e constrói reputação.");
+                }));
+            shortRow.Add(CreateTacticalButton(
+                "shortPolicyBtn_Short",
+                "Tolerar Linhas Curtas (+9.500 Kz / Risco Multa)",
+                shortPolicy == ShortRoutePolicy.ToleratedShortening,
+                () =>
+                {
+                    CompanyFleetSession.SetOperationalPlan(selectedCorridor, closureLevel, ShortRoutePolicy.ToleratedShortening);
+                    SetFeedback("Linhas Curtas toleradas nos corredores sul/norte (+caixa rápido, -4 rep).");
+                }));
+            tacticsCard.Add(shortRow);
+            _tabContentScroll.Add(tacticsCard);
+
+            // 3. Os 6 Corredores de Luanda
+            CorridorDefinition[] corridors = MarketSimulationEngine.GetAllCorridors();
+            Dictionary<LuandaCorridorId, int> dist = CompanyFleetSession.League.GetCorridorDistribution(
+                selectedCorridor, CompanyFleetSession.Garage.Fleet.Count);
+            FleetVehicleRecord activeVeh = CompanyFleetSession.ActiveVehicle;
+
+            for (int i = 0; i < corridors.Length; i++)
+            {
+                CorridorDefinition def = corridors[i];
+                RouteCorridorSO so = corridorCatalog != null ? corridorCatalog.FindById(def.Id) : null;
+                bool isSelected = def.Id == selectedCorridor;
+                int companyCount = dist.TryGetValue(def.Id, out int c) ? c : 10;
+                double occMult = MarketSimulationEngine.ComputeCorridorOccupancyMultiplier(def, activeVeh, companyCount, in shock);
+
+                var card = new VisualElement();
+                card.AddToClassList("panel-card");
+                card.AddToClassList("panel-card-row");
+                if (isSelected) card.AddToClassList("corridor-card-active");
+
+                var left = new VisualElement();
+                left.AddToClassList("panel-card-info");
+                var title = new Label(isSelected ? $"{def.DisplayName}  [ACTIVO]" : def.DisplayName);
+                title.AddToClassList("card-title");
+                left.Add(title);
+
+                string stopsTxt = so != null && !string.IsNullOrEmpty(so.stopsSummaryPtAo)
+                    ? so.stopsSummaryPtAo
+                    : def.StopsSummaryPtAo;
+                string notesTxt = so != null && !string.IsNullOrEmpty(so.tacticalNotesPtAo)
+                    ? so.tacticalNotesPtAo
+                    : def.RiskAndTacticsPtAo;
+
+                left.Add(CreateSubtitle(
+                    $"{stopsTxt}\n" +
+                    $"{def.LengthKm:0.0} km • {companyCount} Companhias (Ideal {def.IdealFleetCapacity}) • " +
+                    $"Procura Efectiva: {occMult:0.00}x • Desgaste: {def.RoadWearFactor:0.00}x • Risco POT: {def.FiscalInspectionRisk * 100:0}%\n" +
+                    notesTxt));
+
+                var badges = new VisualElement();
+                badges.AddToClassList("badges-row");
+                if (def.RequiresAcStrictly)
+                {
+                    bool hasAc = activeVeh != null && activeVeh.IsFunctionalAC;
+                    badges.Add(CreateTagPill(
+                        hasAc ? "EXIGE AC ✓ (Tens AC)" : "EXIGE AC (Penalização -38%)",
+                        hasAc ? "tag-pill-ok" : "tag-pill-warn"));
+                }
+                if (def.SupportsShortRouting)
+                {
+                    badges.Add(CreateTagPill("Aceita Linhas Curtas", null));
+                }
+                if (def.Id == LuandaCorridorId.TurnoPos18h)
+                {
+                    badges.Add(CreateTagPill("Turno Nocturno 18h00 • 100% Procura", "tag-pill-ok"));
+                }
+                left.Add(badges);
+
+                LuandaCorridorId capturedId = def.Id;
+                string capturedName = def.DisplayName;
+                var selectBtn = new Button(() =>
+                {
+                    CompanyFleetSession.SetCorridor(capturedId);
+                    SetFeedback($"Corredor alterado para {capturedName}.");
+                })
+                {
+                    name = $"corridorBtn_{def.Key}",
+                    text = isSelected ? "Corredor Activo ✓" : "Operar Neste Corredor"
+                };
+                selectBtn.AddToClassList("action-btn");
+                if (isSelected) selectBtn.AddToClassList("action-btn-good");
+
+                card.Add(left);
+                card.Add(selectBtn);
+                _tabContentScroll.Add(card);
+            }
+        }
+
+        private void BuildLeagueTab()
+        {
+            IBackendEconomyGateway backend = CompanyFleetSession.Backend;
+            List<LeagueCompanyEntry> standings = CompanyFleetSession.League.BuildSortedStandings(
+                backend.PlayerId,
+                CompanyFleetSession.DefaultCompanyName,
+                CompanyFleetSession.SelectedCorridor,
+                CompanyFleetSession.Garage,
+                out LeagueCompanyEntry playerStanding);
+
+            var summaryCard = new VisualElement();
+            summaryCard.AddToClassList("panel-card");
+            summaryCard.AddToClassList("panel-card-row");
+
+            var info = new VisualElement();
+            info.AddToClassList("panel-card-info");
+            info.Add(CreateHeading($"LIGA ASSÍNCRONA DE LUANDA — {standings.Count} COMPANHIAS"));
+            var rankLbl = new Label($"Posição Actual: #{playerStanding.Rank} / {standings.Count} • Património: {playerStanding.NetWorthKz:N0} Kz • Quota Mercado: {playerStanding.MarketSharePercent:0.##}%");
+            rankLbl.AddToClassList("card-title");
+            info.Add(rankLbl);
+            info.Add(CreateSubtitle($"Backend ({backend.Mode}): {backend.LastSyncSummaryPtAo}"));
+
+            var syncBtn = new Button(HandleSyncUgsClicked)
+            {
+                name = "syncUgsBtn",
+                text = "Sincronizar UGS Cloud"
+            };
+            syncBtn.AddToClassList("action-btn");
+            summaryCard.Add(info);
+            summaryCard.Add(syncBtn);
+            _tabContentScroll.Add(summaryCard);
+
+            for (int i = 0; i < standings.Count; i++)
+            {
+                LeagueCompanyEntry e = standings[i];
+                var row = new VisualElement();
+                row.AddToClassList("league-row");
+                if (e.IsPlayer) row.AddToClassList("league-row-player");
+                else if (e.IsRemoteUgsPlayer) row.AddToClassList("league-row-ugs");
+
+                var rankCol = new Label($"#{e.Rank}");
+                rankCol.AddToClassList("league-col-rank");
+
+                var nameCol = new Label($"{e.CompanyName} ({e.FleetSize} viat. • Q{e.AverageQuality})");
+                nameCol.AddToClassList("league-col-name");
+
+                CorridorDefinition cDef = MarketSimulationEngine.GetCorridor(e.PrimaryCorridor);
+                var corrCol = new Label(cDef.DisplayName);
+                corrCol.AddToClassList("league-col-corridor");
+
+                var nwCol = new Label($"{e.NetWorthKz:N0} Kz");
+                nwCol.AddToClassList("league-col-networth");
+
+                var shareCol = new Label($"{e.MarketSharePercent:0.##}%");
+                shareCol.AddToClassList("league-col-share");
+
+                row.Add(rankCol);
+                row.Add(nameCol);
+                row.Add(corrCol);
+                row.Add(nwCol);
+                row.Add(shareCol);
+                _tabContentScroll.Add(row);
+            }
+        }
+
+        private void HandleSyncUgsClicked()
+        {
+            Task syncTask = SyncUgsInternalAsync();
+            if (syncTask.IsCompleted)
+            {
+                RefreshAll();
+            }
+        }
+
+        private async Task SyncUgsInternalAsync()
+        {
+            IBackendEconomyGateway backend = CompanyFleetSession.Backend;
+            await backend.EnsureAuthenticatedAsync();
+            if (this == null) return;
+
+            BackendGatewayResult<ActiveMarketShock> shockRes =
+                await backend.FetchMarketShockAsync(CompanyFleetSession.Garage.CurrentDayNumber);
+            if (this == null) return;
+            if (shockRes.Success)
+            {
+                CompanyFleetSession.ApplyMarketShock(shockRes.Payload);
+            }
+
+            BackendGatewayResult<List<LeagueCompanyEntry>> lbRes = await backend.SyncLeaderboardAsync(
+                CompanyFleetSession.Garage,
+                CompanyFleetSession.League,
+                CompanyFleetSession.SelectedCorridor,
+                CompanyFleetSession.DefaultCompanyName);
+            if (this == null) return;
+
+            SetFeedback(lbRes.StatusMessagePtAo);
+            RefreshAll();
+        }
+
+        private static Button CreateTacticalButton(string name, string text, bool active, Action onClick)
+        {
+            var btn = new Button(onClick)
+            {
+                name = name,
+                text = active ? text + " ✓" : text
+            };
+            btn.AddToClassList("action-btn");
+            btn.AddToClassList(active ? "action-btn-good" : "action-btn-secondary");
+            return btn;
+        }
+
+        private static Label CreateTagPill(string text, string extraClass)
+        {
+            var lbl = new Label(text);
+            lbl.AddToClassList("tag-pill");
+            if (!string.IsNullOrEmpty(extraClass)) lbl.AddToClassList(extraClass);
+            return lbl;
         }
 
         private void AddComplianceCard(string vehicleId, string titleText, ComplianceStatus status)

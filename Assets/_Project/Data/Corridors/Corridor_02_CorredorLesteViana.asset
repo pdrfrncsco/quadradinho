@@ -1,0 +1,35 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: a09e0b24116ad2346bb5b0d9eb9a9daa, type: 3}
+  m_Name: Corridor_02_CorredorLesteViana
+  m_EditorClassIdentifier: Quadradinho.World::Quadradinho.World.RouteCorridorSO
+  corridorId: 2
+  corridorKey: 02_Corredor_Leste_Viana
+  displayName: "02 \u2022 Corredor Leste (Viana)"
+  stopsSummaryPtAo: "Congolenses \u2194 Estalagem \u2194 Viana \u2194 Zango (Av. Deolinda Rodrigues)"
+  tacticalNotesPtAo: "Picos massivos (14 km); obras EPAL e desgaste severo de suspens\xE3o; acesso r\xE1pido a pe\xE7as na Estalagem."
+  stopNames:
+  - Terminal dos Congolenses
+  - Oficinas da Estalagem
+  - Viana Vila
+  - Centralidade do Zango
+  startHour: 7
+  sunElevationDeg: 54
+  sunColor: {r: 1, g: 0.91, b: 0.78, a: 1}
+  sunIntensity: 1.42
+  roadTint: {r: 0.24, g: 0.2, b: 0.16, a: 1}
+  lengthKm: 14
+  baseDemandMultiplier: 1.25
+  roadWearFactor: 1.45
+  requiresAcStrictly: 0
+  supportsShortRouting: 1
+  baseFareKz: 300

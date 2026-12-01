@@ -42,11 +42,22 @@ namespace Quadradinho.World
         }
 
         private readonly List<OccupantState> _occupants = new List<OccupantState>();
+        private string _displayNameOverride;
+        private decimal _fareOverrideKz = LuandaEconomyConstants.FarePerPassengerKz;
 
         public BusStopSO StopSpec => stopSpec;
         public PassengerSpawner Spawner => spawner;
+        public string ActiveStopDisplayName => !string.IsNullOrEmpty(_displayNameOverride)
+            ? _displayNameOverride
+            : (stopSpec != null ? stopSpec.displayName : "Paragem");
 
         public event Action<string, int, int> OnPlayerBoardingResolved;
+
+        public void SetCorridorOverrides(string displayName, decimal fareKz)
+        {
+            _displayNameOverride = displayName;
+            _fareOverrideKz = fareKz > 0m ? fareKz : LuandaEconomyConstants.FarePerPassengerKz;
+        }
 
         private void Awake()
         {
@@ -187,7 +198,7 @@ namespace Quadradinho.World
                 }
 
                 // 1. Open door and alight passengers wanting this stop before calculating open seats
-                occ.Conductor?.OpenSlidingDoor(stopSpec.displayName);
+                occ.Conductor?.OpenSlidingDoor(ActiveStopDisplayName);
 
                 if (occ.Fuel != null && occ.Fuel.PassengerCount > 0)
                 {
@@ -240,7 +251,7 @@ namespace Quadradinho.World
                         {
                             actualBoarded = occ.Conductor.BoardPassengers(
                                 want,
-                                LuandaEconomyConstants.FarePerPassengerKz,
+                                _fareOverrideKz,
                                 occ.Quality.HasLotadorBoost);
                         }
                         else if (occ.Fuel != null)
@@ -258,7 +269,7 @@ namespace Quadradinho.World
                     }
                     else if (occ.Quality.CompanyId == "player_company")
                     {
-                        OnPlayerBoardingResolved?.Invoke(stopSpec.displayName, actualBoarded, occ.Quality.QualityIndex);
+                        OnPlayerBoardingResolved?.Invoke(ActiveStopDisplayName, actualBoarded, occ.Quality.QualityIndex);
                     }
                 }
 

@@ -83,6 +83,7 @@ namespace Quadradinho.Economy
         public readonly CrewContract Driver;
         public readonly CrewContract Conductor;
         public readonly double? ActualFuelLitersOverride;
+        public readonly decimal? FuelPricePerLiterOverrideKz;
 
         public DailyClosureInput(
             int tripCount,
@@ -95,7 +96,8 @@ namespace Quadradinho.Economy
             decimal finesKz,
             CrewContract driver,
             CrewContract conductor,
-            double? actualFuelLitersOverride = null)
+            double? actualFuelLitersOverride = null,
+            decimal? fuelPricePerLiterOverrideKz = null)
         {
             TripCount = Math.Max(0, tripCount);
             AveragePassengersPerTrip = Math.Max(0.0, averagePassengersPerTrip);
@@ -108,6 +110,9 @@ namespace Quadradinho.Economy
             Driver = driver;
             Conductor = conductor;
             ActualFuelLitersOverride = actualFuelLitersOverride.HasValue ? Math.Max(0.0, actualFuelLitersOverride.Value) : (double?)null;
+            FuelPricePerLiterOverrideKz = fuelPricePerLiterOverrideKz.HasValue && fuelPricePerLiterOverrideKz.Value > 0m
+                ? fuelPricePerLiterOverrideKz.Value
+                : (decimal?)null;
         }
     }
 
@@ -154,7 +159,8 @@ namespace Quadradinho.Economy
                 ? input.ActualFuelLitersOverride.Value
                 : FuelConsumptionCalculator.ComputeNominalLitersForDistance(
                     input.BaseUrbanLitersPer100Km * driverEfficiencyMultiplier, input.DistanceDrivenKm);
-            decimal fuelCost = (decimal)fuelLiters * LuandaEconomyConstants.GetFuelPricePerLiterKz(input.FuelType);
+            decimal effectiveFuelPriceKz = input.FuelPricePerLiterOverrideKz ?? LuandaEconomyConstants.GetFuelPricePerLiterKz(input.FuelType);
+            decimal fuelCost = (decimal)fuelLiters * effectiveFuelPriceKz;
 
             // --- Crew bonus demands ---
             decimal crewBonus = input.Driver.DailyBonusDemandKz + input.Conductor.DailyBonusDemandKz;

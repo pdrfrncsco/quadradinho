@@ -4,6 +4,7 @@
   "references": [
     "Quadradinho.Economy",
     "Quadradinho.Vehicles",
+    "Quadradinho.Networking",
     "UnityEngine.TestRunner",
     "UnityEditor.TestRunner"
   ],
