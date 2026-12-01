@@ -4045,7 +4045,7 @@ MonoBehaviour:
   leaderboardId: luanda_company_networth
   cloudModuleName: QuadradinhoCloud
   cloudSaveKey: quadradinho_company_state_v1
-  cloudCodeModuleDeployed: 0
+  cloudCodeModuleDeployed: 1
 --- !u!4 &2138311032
 Transform:
   m_ObjectHideFlags: 0

@@ -68,6 +68,7 @@ namespace Quadradinho.Networking
     [Serializable]
     internal sealed class CloudSaveCompanySnapshotDto
     {
+        public string currencyCode = "KWANZA";
         public int dayNumber = 1;
         public double companyBalanceKz;
         public int fleetCount;
@@ -76,6 +77,14 @@ namespace Quadradinho.Networking
         public int shortRoutePolicy = (int)ShortRoutePolicy.FullRoute;
         public double netWorthKz;
         public string lastSyncUtc = "";
+    }
+
+    [Serializable]
+    internal sealed class CloudCompanyStateResponseDto
+    {
+        public bool success;
+        public bool created;
+        public CloudSaveCompanySnapshotDto state = new CloudSaveCompanySnapshotDto();
     }
 
     [Serializable]

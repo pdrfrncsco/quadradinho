@@ -6,16 +6,19 @@ using Quadradinho.Economy;
 using Unity.Services.Authentication;
 using Unity.Services.CloudCode;
 using Unity.Services.CloudSave;
+using Unity.Services.CloudSave.Models;
 using Unity.Services.Core;
 using Unity.Services.Leaderboards;
 using Unity.Services.Leaderboards.Models;
 using UnityEngine;
+using PlayerLoadOptions = Unity.Services.CloudSave.Models.Data.Player.LoadOptions;
+using PlayerProtectedReadAccessClassOptions = Unity.Services.CloudSave.Models.Data.Player.ProtectedReadAccessClassOptions;
 
 namespace Quadradinho.Networking
 {
     /// <summary>
     /// Authoritative <see cref="IBackendEconomyGateway"/> backed by Unity Gaming Services
-    /// (Authentication, Cloud Code C# Module, Cloud Save, Economy, and Leaderboards).
+    /// (Authentication, Cloud Code C# Module, Cloud Save Protected Data, Access Control, and Leaderboards).
     /// Falls back transparently to <see cref="LocalAuthoritativeGateway"/> whenever offline,
     /// in EditMode/tests, or before UGS modules/leaderboards are published in Unity Dashboard.
     /// </summary>
@@ -106,8 +109,8 @@ namespace Quadradinho.Networking
                 _leaderboardsReachable = true;
 
                 LastSyncSummaryPtAo = _cloudCodeReachable
-                    ? $"UGS autenticado ({PlayerId}) • Cloud Code activo."
-                    : $"UGS autenticado ({PlayerId}) • Auth/Save UGS activos (Cloud Code local até deploy).";
+                    ? $"UGS autenticado ({PlayerId}) • Cloud Code + KWANZA Protegido activos."
+                    : $"UGS autenticado ({PlayerId}) • Auth/Leaderboards UGS activos (Cloud Code local até deploy).";
                 return new BackendGatewayResult<bool>(true, true, LastSyncSummaryPtAo, true);
             }
             catch (Exception ex) when (IsRecoverableUgsException(ex))
@@ -116,6 +119,45 @@ namespace Quadradinho.Networking
                 LogFallbackOnce($"UGS Authentication indisponível ({ex.Message}); fallback local activo.");
                 LastSyncSummaryPtAo = "Sem ligação UGS — Simulador Local autoritativo activo.";
                 return new BackendGatewayResult<bool>(true, false, LastSyncSummaryPtAo, false);
+            }
+        }
+
+        /// <summary>
+        /// Ensures the player's server-authoritative KWANZA &amp; company snapshot exists inside
+        /// Cloud Save Protected Player Data (written strictly by Cloud Code, never by the client)
+        /// and verifies read access using <see cref="PlayerProtectedReadAccessClassOptions"/>.
+        /// </summary>
+        public async Task<BackendGatewayResult<decimal>> SyncProtectedCompanyStateAsync()
+        {
+            if (!IsCloudAuthenticated || !_cloudCodeReachable)
+            {
+                return new BackendGatewayResult<decimal>(false, false, LastSyncSummaryPtAo, 0m);
+            }
+
+            try
+            {
+                string json = await CloudCodeService.Instance.CallModuleEndpointAsync(
+                    _cloudModuleName,
+                    "GetOrInitCompanyState");
+
+                CloudCompanyStateResponseDto dto = string.IsNullOrWhiteSpace(json)
+                    ? null
+                    : JsonUtility.FromJson<CloudCompanyStateResponseDto>(json);
+
+                CloudSaveCompanySnapshotDto protectedSnap = await TryLoadProtectedCloudSnapshotAsync();
+                double effectiveKz = protectedSnap != null
+                    ? protectedSnap.companyBalanceKz
+                    : (dto?.state != null ? dto.state.companyBalanceKz : 0.0);
+
+                decimal balanceKz = (decimal)Math.Max(0.0, effectiveKz);
+                LastSyncSummaryPtAo = $"KWANZA Protegido UGS activo: {balanceKz:N0} Kz (Dia {(protectedSnap?.dayNumber ?? dto?.state?.dayNumber ?? 1)}).";
+                return new BackendGatewayResult<decimal>(true, true, LastSyncSummaryPtAo, balanceKz);
+            }
+            catch (Exception ex) when (IsRecoverableUgsException(ex))
+            {
+                _cloudCodeReachable = false;
+                LogFallbackOnce($"Cloud Code '{_cloudModuleName}/GetOrInitCompanyState' indisponível ({ex.Message}); usando regra local.");
+                return new BackendGatewayResult<decimal>(false, false, LastSyncSummaryPtAo, 0m);
             }
         }
 
@@ -204,14 +246,17 @@ namespace Quadradinho.Networking
                     ? null
                     : JsonUtility.FromJson<CloudPurchaseResponseDto>(json);
                 syncedCloud = dto != null && dto.success;
+                if (syncedCloud && !string.IsNullOrWhiteSpace(dto.messagePtAo))
+                {
+                    LastSyncSummaryPtAo = dto.messagePtAo;
+                    return new BackendGatewayResult<GarageOperationResult>(true, true, LastSyncSummaryPtAo, localRes.Payload);
+                }
             }
             catch (Exception ex) when (IsRecoverableUgsException(ex))
             {
                 _cloudCodeReachable = false;
                 LogFallbackOnce($"Cloud Code PurchaseVehicle indisponível ({ex.Message}); compra validada localmente.");
             }
-
-            await TrySaveCloudSnapshotAsync(garage, _lastSubmittedCorridor, _lastClosureLevel, _lastShortPolicy, 0m);
 
             LastSyncSummaryPtAo = syncedCloud
                 ? $"{localRes.StatusMessagePtAo} [UGS Cloud]"
@@ -286,18 +331,11 @@ namespace Quadradinho.Networking
                 garage,
                 out LeagueCompanyEntry playerStanding);
 
-            bool snapshotSaved = await TrySaveCloudSnapshotAsync(
-                garage,
-                submission.CorridorId,
-                submission.ClosureLevel,
-                submission.ShortRoutePolicy,
-                playerStanding.NetWorthKz);
-
             bool leaderboardPosted = await TrySubmitLeaderboardScoreAsync(playerStanding);
-            servedByCloud = servedByCloud || snapshotSaved || leaderboardPosted;
+            servedByCloud = servedByCloud || leaderboardPosted;
 
             LastSyncSummaryPtAo = servedByCloud
-                ? $"Fecho Dia {outcome.NewDayNumber - 1} sincronizado na UGS Cloud • Ranking #{playerStanding.Rank}."
+                ? $"Fecho Dia {outcome.NewDayNumber - 1} persistido em UGS Cloud Protegido • Ranking #{playerStanding.Rank}."
                 : _localFallback.LastSyncSummaryPtAo;
 
             return new BackendGatewayResult<AuthoritativeDayClosureOutcome>(
@@ -395,28 +433,26 @@ namespace Quadradinho.Networking
             return new BackendGatewayResult<List<LeagueCompanyEntry>>(true, servedByCloud, LastSyncSummaryPtAo, table);
         }
 
-        private async Task<bool> TrySaveCloudSnapshotAsync(
-            GarageOperationsService garage,
-            LuandaCorridorId corridor,
-            ClosureLevel closureLevel,
-            ShortRoutePolicy shortPolicy,
-            decimal netWorthKz)
+        private async Task<CloudSaveCompanySnapshotDto> TryLoadProtectedCloudSnapshotAsync()
         {
-            if (!IsCloudAuthenticated || garage == null) return false;
+            if (!IsCloudAuthenticated) return null;
             try
             {
-                CloudSaveCompanySnapshotDto snap = UgsDtoSerialization.BuildSnapshot(
-                    garage, corridor, closureLevel, shortPolicy, netWorthKz);
-                await CloudSaveService.Instance.Data.Player.SaveAsync(
-                    new Dictionary<string, object> { [_cloudSaveKey] = snap },
-                    new Unity.Services.CloudSave.Models.Data.Player.SaveOptions());
-                return true;
+                Dictionary<string, Item> items = await CloudSaveService.Instance.Data.Player.LoadAsync(
+                    new HashSet<string> { _cloudSaveKey },
+                    new PlayerLoadOptions(new PlayerProtectedReadAccessClassOptions()));
+
+                if (items != null && items.TryGetValue(_cloudSaveKey, out Item item) && item?.Value != null)
+                {
+                    return item.Value.GetAs<CloudSaveCompanySnapshotDto>();
+                }
             }
-            catch (Exception ex) when (IsRecoverableUgsException(ex))
+            catch (Exception ex) when (IsRecoverableUgsException(ex) || ex is CloudSaveException)
             {
-                LogFallbackOnce($"Cloud Save indisponível ({ex.Message}); estado mantido em sessão.");
-                return false;
+                LogFallbackOnce($"Leitura Cloud Save Protegido indisponível ({ex.Message}); usando estado da sessão.");
             }
+
+            return null;
         }
 
         private async Task<bool> TrySubmitLeaderboardScoreAsync(LeagueCompanyEntry standing)

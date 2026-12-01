@@ -1,0 +1,13 @@
+C:\ndeascloud\games\quadradinho\quadradinho\CloudCode~\QuadradinhoCloud\Project\bin\Release\net9.0\linux-x64\QuadradinhoCloud.deps.json
+C:\ndeascloud\games\quadradinho\quadradinho\CloudCode~\QuadradinhoCloud\Project\bin\Release\net9.0\linux-x64\QuadradinhoCloud.dll
+C:\ndeascloud\games\quadradinho\quadradinho\CloudCode~\QuadradinhoCloud\Project\bin\Release\net9.0\linux-x64\QuadradinhoCloud.pdb
+C:\ndeascloud\games\quadradinho\quadradinho\CloudCode~\QuadradinhoCloud\Project\obj\Release\net9.0\linux-x64\QuadradinhoCloud.csproj.AssemblyReference.cache
+C:\ndeascloud\games\quadradinho\quadradinho\CloudCode~\QuadradinhoCloud\Project\obj\Release\net9.0\linux-x64\QuadradinhoCloud.GeneratedMSBuildEditorConfig.editorconfig
+C:\ndeascloud\games\quadradinho\quadradinho\CloudCode~\QuadradinhoCloud\Project\obj\Release\net9.0\linux-x64\QuadradinhoCloud.AssemblyInfoInputs.cache
+C:\ndeascloud\games\quadradinho\quadradinho\CloudCode~\QuadradinhoCloud\Project\obj\Release\net9.0\linux-x64\QuadradinhoCloud.AssemblyInfo.cs
+C:\ndeascloud\games\quadradinho\quadradinho\CloudCode~\QuadradinhoCloud\Project\obj\Release\net9.0\linux-x64\QuadradinhoCloud.csproj.CoreCompileInputs.cache
+C:\ndeascloud\games\quadradinho\quadradinho\CloudCode~\QuadradinhoCloud\Project\obj\Release\net9.0\linux-x64\QuadradinhoCloud.sourcelink.json
+C:\ndeascloud\games\quadradinho\quadradinho\CloudCode~\QuadradinhoCloud\Project\obj\Release\net9.0\linux-x64\QuadradinhoCloud.dll
+C:\ndeascloud\games\quadradinho\quadradinho\CloudCode~\QuadradinhoCloud\Project\obj\Release\net9.0\linux-x64\refint\QuadradinhoCloud.dll
+C:\ndeascloud\games\quadradinho\quadradinho\CloudCode~\QuadradinhoCloud\Project\obj\Release\net9.0\linux-x64\QuadradinhoCloud.pdb
+C:\ndeascloud\games\quadradinho\quadradinho\CloudCode~\QuadradinhoCloud\Project\obj\Release\net9.0\linux-x64\ref\QuadradinhoCloud.dll

@@ -1,0 +1,8 @@
+C:\ndeascloud\games\quadradinho\quadradinho\CloudCode~\QuadradinhoCloud\Project\bin\Release\net9.0\linux-x64\publish\QuadradinhoCloud.dll
+C:\ndeascloud\games\quadradinho\quadradinho\CloudCode~\QuadradinhoCloud\Project\bin\Release\net9.0\linux-x64\publish\QuadradinhoCloud.deps.json
+C:\ndeascloud\games\quadradinho\quadradinho\CloudCode~\QuadradinhoCloud\Project\bin\Release\net9.0\linux-x64\publish\QuadradinhoCloud.pdb
+C:\ndeascloud\games\quadradinho\quadradinho\CloudCode~\QuadradinhoCloud\Project\bin\Release\net9.0\linux-x64\publish\Unity.Services.CloudCode.Apis.dll
+C:\ndeascloud\games\quadradinho\quadradinho\CloudCode~\QuadradinhoCloud\Project\bin\Release\net9.0\linux-x64\publish\Unity.Services.CloudCode.Core.dll
+C:\ndeascloud\games\quadradinho\quadradinho\CloudCode~\QuadradinhoCloud\Project\bin\Release\net9.0\linux-x64\publish\Microsoft.Extensions.DependencyInjection.Abstractions.dll
+C:\ndeascloud\games\quadradinho\quadradinho\CloudCode~\QuadradinhoCloud\Project\bin\Release\net9.0\linux-x64\publish\Microsoft.Extensions.Logging.Abstractions.dll
+C:\ndeascloud\games\quadradinho\quadradinho\CloudCode~\QuadradinhoCloud\Project\bin\Release\net9.0\linux-x64\publish\Newtonsoft.Json.dll

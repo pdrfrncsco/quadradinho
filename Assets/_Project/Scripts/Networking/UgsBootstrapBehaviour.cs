@@ -56,6 +56,12 @@ namespace Quadradinho.Networking
             await _gateway.EnsureAuthenticatedAsync();
             if (!Application.isPlaying || this == null) return;
 
+            if (_gateway.CloudCodeModuleRpcEnabled)
+            {
+                await _gateway.SyncProtectedCompanyStateAsync();
+                if (!Application.isPlaying || this == null) return;
+            }
+
             BackendGatewayResult<ActiveMarketShock> shockResult =
                 await _gateway.FetchMarketShockAsync(CompanyFleetSession.Garage.CurrentDayNumber);
             if (!Application.isPlaying || this == null) return;

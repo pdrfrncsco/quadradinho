@@ -9,7 +9,6 @@
     "Unity.Services.Authentication",
     "Unity.Services.CloudCode",
     "Unity.Services.CloudSave",
-    "Unity.Services.Economy",
     "Unity.Services.Leaderboards"
   ],
   "includePlatforms": [],

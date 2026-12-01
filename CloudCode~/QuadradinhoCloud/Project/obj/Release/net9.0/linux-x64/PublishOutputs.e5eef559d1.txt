@@ -1,0 +1,8 @@
+C:\Users\Pedro Francisco\AppData\Local\Temp\QuadradinhoCloud\module-compilation\QuadradinhoCloud.dll
+C:\Users\Pedro Francisco\AppData\Local\Temp\QuadradinhoCloud\module-compilation\QuadradinhoCloud.deps.json
+C:\Users\Pedro Francisco\AppData\Local\Temp\QuadradinhoCloud\module-compilation\QuadradinhoCloud.pdb
+C:\Users\Pedro Francisco\AppData\Local\Temp\QuadradinhoCloud\module-compilation\Unity.Services.CloudCode.Apis.dll
+C:\Users\Pedro Francisco\AppData\Local\Temp\QuadradinhoCloud\module-compilation\Unity.Services.CloudCode.Core.dll
+C:\Users\Pedro Francisco\AppData\Local\Temp\QuadradinhoCloud\module-compilation\Microsoft.Extensions.DependencyInjection.Abstractions.dll
+C:\Users\Pedro Francisco\AppData\Local\Temp\QuadradinhoCloud\module-compilation\Microsoft.Extensions.Logging.Abstractions.dll
+C:\Users\Pedro Francisco\AppData\Local\Temp\QuadradinhoCloud\module-compilation\Newtonsoft.Json.dll
