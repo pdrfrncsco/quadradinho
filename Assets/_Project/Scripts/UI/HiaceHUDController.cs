@@ -23,6 +23,9 @@ namespace Quadradinho.UI
         private const string DieselClass = "is-diesel";
         private const string LowFuelClass = "is-low";
         private const string HiddenTouchClass = "touch-cluster-hidden";
+        private const float MinimapRangeMeters = 360f;
+        private const int MaxMinimapStopDots = 8;
+        private const int MaxMinimapTrafficDots = 28;
 
         [Header("Scene References")]
         [SerializeField]
@@ -48,6 +51,9 @@ namespace Quadradinho.UI
 
         [SerializeField]
         private BoardingResolverComponent boardingResolver;
+
+        [SerializeField]
+        private LuandaAmbientTrafficSystem ambientTraffic;
 
         [Header("Cenas")]
         [SerializeField]
@@ -100,6 +106,17 @@ namespace Quadradinho.UI
         private Button _closureContinueBtn;
         private Button _closureGoGarageBtn;
 
+        private VisualElement _minimapCard;
+        private VisualElement _minimapViewport;
+        private VisualElement _minimapStopsLayer;
+        private VisualElement _minimapTrafficLayer;
+        private Label _trafficStateLabel;
+        private Label _minimapStopLabel;
+        private Label _minimapCompassLabel;
+        private readonly List<VisualElement> _minimapStopDots = new List<VisualElement>(MaxMinimapStopDots);
+        private readonly List<VisualElement> _minimapTrafficDots = new List<VisualElement>(MaxMinimapTrafficDots);
+        private StopZoneController[] _fallbackStopsCache;
+
         private VisualElement _steerLeftBtn;
         private VisualElement _steerRightBtn;
         private VisualElement _handbrakeTouchBtn;
@@ -127,6 +144,10 @@ namespace Quadradinho.UI
         {
             _panelRenderer = GetComponent<PanelRenderer>();
             _touchVisible = Application.isMobilePlatform || Touchscreen.current != null || showTouchControlsOnDesktop;
+            if (ambientTraffic == null)
+            {
+                ambientTraffic = FindAnyObjectByType<LuandaAmbientTrafficSystem>();
+            }
         }
 
         private void OnEnable()
@@ -180,7 +201,8 @@ namespace Quadradinho.UI
             LuandaGameClock clock,
             AIConductorBehavior conductor = null,
             VehicleQualityComponent quality = null,
-            BoardingResolverComponent resolver = null)
+            BoardingResolverComponent resolver = null,
+            LuandaAmbientTrafficSystem traffic = null)
         {
             if (boardingResolver != null) boardingResolver.OnStatusBannerUpdated -= HandleStopNotice;
             vehicleController = vehicle;
@@ -191,6 +213,7 @@ namespace Quadradinho.UI
             if (conductor != null) conductorBehavior = conductor;
             if (quality != null) vehicleQuality = quality;
             if (resolver != null) boardingResolver = resolver;
+            if (traffic != null) ambientTraffic = traffic;
             if (boardingResolver != null) boardingResolver.OnStatusBannerUpdated += HandleStopNotice;
             _isMockStateActive = false;
             RefreshLiveTelemetry();
@@ -321,6 +344,8 @@ namespace Quadradinho.UI
             if (_gearBadgeLabel != null) _gearBadgeLabel.text = gearText;
             if (_rpmBarFill != null) _rpmBarFill.style.width = Length.Percent(Mathf.Clamp01(rpmRatio01) * 100f);
             if (_massLabel != null) _massLabel.text = $"H200 • {totalMassKg / 1000f:0.00} t • {passengerCount} Pax";
+
+            UpdateShowcaseMinimap(clockText, isPetrol);
         }
 
         private void OnUIReload(PanelRenderer renderer, VisualElement rootElement, int version)
@@ -383,6 +408,16 @@ namespace Quadradinho.UI
             _closureModalBody = root.Q<Label>("closureModalBody");
             _closureContinueBtn = root.Q<Button>("closureContinueBtn");
             _closureGoGarageBtn = root.Q<Button>("closureGoGarageBtn");
+
+            _minimapCard = root.Q<VisualElement>("minimapCard");
+            _minimapViewport = root.Q<VisualElement>("minimapViewport");
+            _minimapStopsLayer = root.Q<VisualElement>("minimapStopsLayer");
+            _minimapTrafficLayer = root.Q<VisualElement>("minimapTrafficLayer");
+            _trafficStateLabel = root.Q<Label>("trafficStateLabel");
+            _minimapStopLabel = root.Q<Label>("minimapStopLabel");
+            _minimapCompassLabel = root.Q<Label>("minimapCompassLabel");
+
+            InitializeMinimapPools();
 
             _steerLeftBtn = root.Q<VisualElement>("steerLeftBtn");
             _steerRightBtn = root.Q<VisualElement>("steerRightBtn");
@@ -693,6 +728,316 @@ namespace Quadradinho.UI
                 float totalMass = spec.ComputeTotalMassKg(fuelSystem.PassengerCount);
                 if (_massLabel != null) _massLabel.text = $"H200 • {totalMass / 1000f:0.00} t • {fuelSystem.PassengerCount} Pax";
             }
+
+            RefreshMinimapAndStops(liveSpeedKmh);
+        }
+
+        private void InitializeMinimapPools()
+        {
+            _minimapStopDots.Clear();
+            _minimapTrafficDots.Clear();
+
+            if (_minimapTrafficLayer != null)
+            {
+                _minimapTrafficLayer.Clear();
+                for (int i = 0; i < MaxMinimapTrafficDots; i++)
+                {
+                    var dot = new VisualElement { pickingMode = PickingMode.Ignore };
+                    dot.AddToClassList("minimap-traffic-dot");
+                    dot.style.display = DisplayStyle.None;
+                    _minimapTrafficLayer.Add(dot);
+                    _minimapTrafficDots.Add(dot);
+                }
+            }
+
+            if (_minimapStopsLayer != null)
+            {
+                _minimapStopsLayer.Clear();
+                for (int i = 0; i < MaxMinimapStopDots; i++)
+                {
+                    var dot = new VisualElement { pickingMode = PickingMode.Ignore };
+                    dot.AddToClassList("minimap-stop-dot");
+                    dot.style.display = DisplayStyle.None;
+                    _minimapStopsLayer.Add(dot);
+                    _minimapStopDots.Add(dot);
+                }
+            }
+        }
+
+        private void UpdateShowcaseMinimap(string clockText, bool isPeakShowcase)
+        {
+            if (_trafficStateLabel != null)
+            {
+                bool peak = isPeakShowcase || (!string.IsNullOrEmpty(clockText) && clockText.Contains("PICO"));
+                _trafficStateLabel.text = peak ? "PICO • 28 viat." : "MOD. • 20 viat.";
+                _trafficStateLabel.EnableInClassList("is-peak", peak);
+                _trafficStateLabel.EnableInClassList("is-night", false);
+            }
+
+            if (_minimapCard != null)
+            {
+                _minimapCard.EnableInClassList("is-approaching", true);
+                _minimapCard.EnableInClassList("is-at-stop", false);
+            }
+
+            if (_minimapStopLabel != null)
+            {
+                _minimapStopLabel.text = "PRÓXIMA ↑: Terminal da Mutamba • 180 m (12 pax)";
+                _minimapStopLabel.EnableInClassList("is-approaching", true);
+                _minimapStopLabel.EnableInClassList("is-at-stop", false);
+            }
+
+            if (_minimapStopDots.Count >= 2)
+            {
+                GetViewportSize(out float vw, out float vh);
+                PositionMinimapDot(_minimapStopDots[0], vw * 0.5f, vh * 0.24f, 11f, isActive: false, isNext: true);
+                PositionMinimapDot(_minimapStopDots[1], vw * 0.72f, vh * 0.42f, 9f, isActive: false, isNext: false);
+                for (int i = 2; i < _minimapStopDots.Count; i++)
+                {
+                    _minimapStopDots[i].style.display = DisplayStyle.None;
+                }
+            }
+
+            for (int i = 0; i < _minimapTrafficDots.Count; i++)
+            {
+                _minimapTrafficDots[i].style.display = DisplayStyle.None;
+            }
+        }
+
+        private void RefreshMinimapAndStops(float liveSpeedKmh)
+        {
+            if (_minimapCard == null)
+            {
+                return;
+            }
+
+            if (ambientTraffic == null)
+            {
+                ambientTraffic = FindAnyObjectByType<LuandaAmbientTrafficSystem>();
+            }
+
+            if (_trafficStateLabel != null)
+            {
+                int count = ambientTraffic != null ? ambientTraffic.ActiveVehicleCount : 0;
+                bool isPeak = ambientTraffic != null
+                    ? ambientTraffic.IsRushHourDensity
+                    : (gameClock != null && gameClock.IsPeakTrafficHour);
+                bool isNight = ambientTraffic != null
+                    ? ambientTraffic.IsPost18hReducedDensity
+                    : (gameClock != null && gameClock.IsPost18hShift);
+
+                string prefix = isPeak ? "PICO" : (isNight ? "PÓS-18H" : "NORMAL");
+                _trafficStateLabel.text = $"{prefix} • {count} viat.";
+                _trafficStateLabel.EnableInClassList("is-peak", isPeak);
+                _trafficStateLabel.EnableInClassList("is-night", !isPeak && isNight);
+            }
+
+            Transform playerTf = vehicleController != null
+                ? vehicleController.transform
+                : (fuelSystem != null ? fuelSystem.transform : null);
+            Vector3 playerPos = playerTf != null ? playerTf.position : Vector3.zero;
+            Vector3 playerFwd = playerTf != null ? playerTf.forward : Vector3.forward;
+            playerFwd.y = 0f;
+            if (playerFwd.sqrMagnitude < 0.001f) playerFwd = Vector3.forward;
+            playerFwd.Normalize();
+            Vector3 playerRight = Vector3.Cross(Vector3.up, playerFwd).normalized;
+
+            if (_minimapCompassLabel != null)
+            {
+                float headingDeg = Mathf.Atan2(playerFwd.x, playerFwd.z) * Mathf.Rad2Deg;
+                _minimapCompassLabel.text = FormatCardinalDirection(headingDeg);
+            }
+
+            GetViewportSize(out float vw, out float vh);
+            IReadOnlyList<StopZoneController> stops = ResolveStopsList();
+
+            int activeIdx = -1;
+            int nearestIdx = -1;
+            float nearestDist = float.MaxValue;
+            Vector3 nearestLocal = Vector3.zero;
+
+            for (int i = 0; i < stops.Count; i++)
+            {
+                StopZoneController stop = stops[i];
+                if (stop == null) continue;
+
+                Vector3 delta = stop.transform.position - playerPos;
+                delta.y = 0f;
+                float dist = delta.magnitude;
+                if (stop.IsPlayerInside)
+                {
+                    activeIdx = i;
+                }
+                if (dist < nearestDist)
+                {
+                    nearestDist = dist;
+                    nearestIdx = i;
+                    nearestLocal = new Vector3(Vector3.Dot(delta, playerRight), 0f, Vector3.Dot(delta, playerFwd));
+                }
+            }
+
+            // Place pooled stop markers inside radar viewport
+            int placedStops = 0;
+            for (int i = 0; i < stops.Count && placedStops < _minimapStopDots.Count; i++)
+            {
+                StopZoneController stop = stops[i];
+                if (stop == null) continue;
+
+                Vector3 delta = stop.transform.position - playerPos;
+                delta.y = 0f;
+                float localR = Vector3.Dot(delta, playerRight);
+                float localF = Vector3.Dot(delta, playerFwd);
+
+                ProjectToRadar(localR, localF, vw, vh, clampToEdge: true, out float px, out float py);
+                bool isActive = i == activeIdx;
+                bool isNext = !isActive && i == nearestIdx;
+                float size = isActive ? 13f : (isNext ? 11f : 9f);
+                PositionMinimapDot(_minimapStopDots[placedStops], px, py, size, isActive, isNext);
+                placedStops++;
+            }
+
+            for (int i = placedStops; i < _minimapStopDots.Count; i++)
+            {
+                _minimapStopDots[i].style.display = DisplayStyle.None;
+            }
+
+            // Place pooled ambient traffic markers
+            int placedTraffic = 0;
+            if (ambientTraffic != null)
+            {
+                IReadOnlyList<Vector3> cars = ambientTraffic.GetActiveVehiclePositions();
+                for (int i = 0; i < cars.Count && placedTraffic < _minimapTrafficDots.Count; i++)
+                {
+                    Vector3 delta = cars[i] - playerPos;
+                    delta.y = 0f;
+                    if (delta.sqrMagnitude > MinimapRangeMeters * MinimapRangeMeters) continue;
+
+                    float localR = Vector3.Dot(delta, playerRight);
+                    float localF = Vector3.Dot(delta, playerFwd);
+                    ProjectToRadar(localR, localF, vw, vh, clampToEdge: false, out float px, out float py);
+                    VisualElement dot = _minimapTrafficDots[placedTraffic];
+                    dot.style.left = px - 2f;
+                    dot.style.top = py - 2f;
+                    dot.style.display = DisplayStyle.Flex;
+                    placedTraffic++;
+                }
+            }
+
+            for (int i = placedTraffic; i < _minimapTrafficDots.Count; i++)
+            {
+                _minimapTrafficDots[i].style.display = DisplayStyle.None;
+            }
+
+            // Update active/next stop banner text & highlight states
+            bool atStop = activeIdx >= 0;
+            bool approaching = !atStop && nearestIdx >= 0 && nearestDist <= 125f;
+
+            _minimapCard.EnableInClassList("is-at-stop", atStop);
+            _minimapCard.EnableInClassList("is-approaching", approaching);
+
+            if (_minimapStopLabel != null)
+            {
+                _minimapStopLabel.EnableInClassList("is-at-stop", atStop);
+                _minimapStopLabel.EnableInClassList("is-approaching", approaching);
+
+                if (atStop)
+                {
+                    StopZoneController activeStop = stops[activeIdx];
+                    string stateVerb = liveSpeedKmh <= 6.5f ? "EMBARQUE" : "NA PARAGEM (TRAVE)";
+                    _minimapStopLabel.text = $"{stateVerb}: {activeStop.ActiveStopDisplayName} • {activeStop.WaitingCount} pax";
+                }
+                else if (nearestIdx >= 0)
+                {
+                    StopZoneController nextStop = stops[nearestIdx];
+                    string arrow = FormatRelativeArrow(nearestLocal.x, nearestLocal.z);
+                    _minimapStopLabel.text = $"PRÓXIMA {arrow}: {nextStop.ActiveStopDisplayName} • {Mathf.RoundToInt(nearestDist)} m ({nextStop.WaitingCount} pax)";
+                }
+                else
+                {
+                    _minimapStopLabel.text = "ROTA ACTIVA • SEM PARAGENS CONFIGURADAS";
+                }
+            }
+        }
+
+        private IReadOnlyList<StopZoneController> ResolveStopsList()
+        {
+            if (boardingResolver != null && boardingResolver.Stops != null && boardingResolver.Stops.Count > 0)
+            {
+                return boardingResolver.Stops;
+            }
+
+            if (_fallbackStopsCache == null)
+            {
+                _fallbackStopsCache = FindObjectsByType<StopZoneController>();
+            }
+            return _fallbackStopsCache ?? Array.Empty<StopZoneController>();
+        }
+
+        private void GetViewportSize(out float vw, out float vh)
+        {
+            vw = _minimapViewport != null ? _minimapViewport.resolvedStyle.width : 0f;
+            vh = _minimapViewport != null ? _minimapViewport.resolvedStyle.height : 0f;
+            if (float.IsNaN(vw) || vw < 40f) vw = 230f;
+            if (float.IsNaN(vh) || vh < 40f) vh = 92f;
+        }
+
+        private static void ProjectToRadar(float localRight, float localForward, float vw, float vh, bool clampToEdge, out float px, out float py)
+        {
+            float nx = localRight / MinimapRangeMeters;
+            float ny = localForward / MinimapRangeMeters;
+            if (clampToEdge)
+            {
+                float maxAxis = Mathf.Max(Mathf.Abs(nx), Mathf.Abs(ny));
+                if (maxAxis > 0.86f)
+                {
+                    float scale = 0.86f / maxAxis;
+                    nx *= scale;
+                    ny *= scale;
+                }
+            }
+            else
+            {
+                nx = Mathf.Clamp(nx, -0.92f, 0.92f);
+                ny = Mathf.Clamp(ny, -0.92f, 0.92f);
+            }
+
+            float halfW = vw * 0.5f;
+            float halfH = vh * 0.5f;
+            px = halfW + (nx * halfW);
+            py = halfH - (ny * halfH);
+        }
+
+        private static void PositionMinimapDot(VisualElement dot, float px, float py, float size, bool isActive, bool isNext)
+        {
+            float half = size * 0.5f;
+            dot.style.left = px - half;
+            dot.style.top = py - half;
+            dot.style.display = DisplayStyle.Flex;
+            dot.EnableInClassList("is-active", isActive);
+            dot.EnableInClassList("is-next", isNext);
+        }
+
+        private static string FormatRelativeArrow(float localRight, float localForward)
+        {
+            float angleDeg = Mathf.Atan2(localRight, localForward) * Mathf.Rad2Deg;
+            if (angleDeg < 0f) angleDeg += 360f;
+            if (angleDeg < 22.5f || angleDeg >= 337.5f) return "↑";
+            if (angleDeg < 67.5f) return "↗";
+            if (angleDeg < 112.5f) return "→";
+            if (angleDeg < 157.5f) return "↘";
+            if (angleDeg < 202.5f) return "↓";
+            if (angleDeg < 247.5f) return "↙";
+            if (angleDeg < 292.5f) return "←";
+            return "↖";
+        }
+
+        private static string FormatCardinalDirection(float worldHeadingDeg)
+        {
+            if (worldHeadingDeg < 0f) worldHeadingDeg += 360f;
+            if (worldHeadingDeg < 45f || worldHeadingDeg >= 315f) return "N";
+            if (worldHeadingDeg < 135f) return "E";
+            if (worldHeadingDeg < 225f) return "S";
+            return "O";
         }
     }
 }

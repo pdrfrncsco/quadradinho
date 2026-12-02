@@ -9,6 +9,8 @@
     "Quadradinho.Networking",
     "Quadradinho.UI",
     "Unity.InputSystem",
+    "Unity.Mathematics",
+    "Unity.Splines",
     "UnityEngine.TestRunner",
     "UnityEditor.TestRunner",
     "Unity.UI.TestFramework.Runtime"

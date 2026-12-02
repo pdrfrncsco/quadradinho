@@ -5,6 +5,7 @@
     "Quadradinho.Core",
     "Quadradinho.Economy",
     "Quadradinho.Vehicles",
+    "Unity.Mathematics",
     "Unity.Splines"
   ],
   "includePlatforms": [],

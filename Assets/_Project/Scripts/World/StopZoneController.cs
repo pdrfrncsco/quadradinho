@@ -47,6 +47,23 @@ namespace Quadradinho.World
 
         public BusStopSO StopSpec => stopSpec;
         public PassengerSpawner Spawner => spawner;
+        public int WaitingCount => spawner != null ? spawner.WaitingCount : 0;
+        public bool IsPlayerInside
+        {
+            get
+            {
+                for (int i = 0; i < _occupants.Count; i++)
+                {
+                    if (_occupants[i].Quality != null &&
+                        _occupants[i].Quality.CompanyId == "player_company" &&
+                        (_occupants[i].AiDriver == null || !_occupants[i].AiDriver.IsAiEnabled))
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+        }
         public string ActiveStopDisplayName => !string.IsNullOrEmpty(_displayNameOverride)
             ? _displayNameOverride
             : (stopSpec != null ? stopSpec.displayName : "Paragem");

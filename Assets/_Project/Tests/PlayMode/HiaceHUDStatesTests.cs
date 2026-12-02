@@ -70,7 +70,7 @@ namespace Quadradinho.VerticalSlice.Tests
                     15,
                     2989f,
                     "08:15 • CIRCUITO CENTRAL");
-            }, "fuelCard", "actionsCard", "speedCard", "steerLeftBtn", "steerRightBtn", "brakeTouchBtn", "throttleTouchBtn");
+            }, "fuelCard", "minimapCard", "actionsCard", "speedCard", "steerLeftBtn", "steerRightBtn", "brakeTouchBtn", "throttleTouchBtn");
 
             yield return Capture("petrol-low-fuel-notch", () =>
             {
@@ -92,7 +92,7 @@ namespace Quadradinho.VerticalSlice.Tests
                     15,
                     3145f,
                     "17:40 • PICO CONGOLENSES");
-            }, "fuelCard", "actionsCard", "speedCard", "steerLeftBtn", "steerRightBtn", "brakeTouchBtn", "throttleTouchBtn");
+            }, "fuelCard", "minimapCard", "actionsCard", "speedCard", "steerLeftBtn", "steerRightBtn", "brakeTouchBtn", "throttleTouchBtn");
 
             Object.Destroy(go);
             Object.Destroy(_camera.gameObject);

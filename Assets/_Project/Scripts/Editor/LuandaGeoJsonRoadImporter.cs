@@ -165,6 +165,11 @@ namespace Quadradinho.Editor
             public Material LandmarkTerracotta;
             public Material CandongueiroBlue;
             public Material BodyWhite;
+            public Material RivalSilver;
+            public Material RivalSand;
+            public Material DarkTrim;
+            public Material BeaconWaiting;
+            public Material BeaconActive;
             public Material BuildingWarm;
             public Material BuildingConcrete;
         }
@@ -285,7 +290,7 @@ namespace Quadradinho.Editor
             CreateLuandaBayWater(mapBounds, mats.BayWater);
 
             int meshChunks = 0;
-            BuildRoadNetwork(roads, mats, out int trunkPrimary, out int secondary, out int tertiary, out int unpavedCount, ref meshChunks);
+            BuildRoadNetwork(roads, mats, out int trunkPrimary, out int secondary, out int tertiary, out int unpavedCount, out SplineContainer[] trafficSplines, ref meshChunks);
 
             // Find spawn avenue near Mutamba (0, 0, 0) & snap 4 real BusStopSO coordinates
             SnapResult hiaceSnap = FindHiaceSpawnNearMutamba(roads);
@@ -306,10 +311,11 @@ namespace Quadradinho.Editor
                 out HiaceFuelSystem fuelSys, out HiaceInputReader inputReader, out HiaceCameraController camCtrl,
                 out VehicleQualityComponent playerQual, out AIConductorBehavior playerCond);
 
-            StopZoneController[] stopZones = BuildPlayableStops(stopSnaps, gameClock);
+            StopZoneController[] stopZones = BuildPlayableStops(stopSnaps, gameClock, mats);
             WireBoardingResolverAndUgs(gameClock, dirLight, playerCond, playerFuelSystem: fuelSys, playerQual, stopZones);
+            LuandaAmbientTrafficSystem trafficSystem = SetupAmbientTraffic(gameClock, hiaceGo, trafficSplines, mats);
             WireHud(wheelCtrl, fuelSys, inputReader, camCtrl, gameClock, playerCond, playerQual,
-                UnityEngine.Object.FindAnyObjectByType<BoardingResolverComponent>());
+                UnityEngine.Object.FindAnyObjectByType<BoardingResolverComponent>(), trafficSystem);
 
             EnsureFolder("Assets/_Project", "Scenes");
             EditorSceneManager.SaveScene(scene, RealMapScenePath);
@@ -395,6 +401,7 @@ namespace Quadradinho.Editor
 
             DestroyExistingGameObject("Luanda_RoadNetwork");
             DestroyExistingGameObject("Luanda_UrbanBlockout");
+            DestroyExistingGameObject("Luanda_AmbientTraffic_System");
             DestroyExistingGameObject("Luanda_Ground");
             DestroyExistingGameObject("Luanda_Bay_Water");
 
@@ -610,6 +617,7 @@ namespace Quadradinho.Editor
             out int secondaryCount,
             out int tertiaryCount,
             out int unpavedOrDirtCount,
+            out SplineContainer[] trafficSplineContainers,
             ref int meshChunkCount)
         {
             trunkPrimaryCount = 0;
@@ -762,6 +770,12 @@ namespace Quadradinho.Editor
                     laneLineChunks[grp], groupRoots[grp], $"LaneLineMesh_{grp}",
                     mats.LaneLine, withCollider: false, attachSurfaceTag: false, ref meshChunkCount);
             }
+
+            trafficSplineContainers = new[]
+            {
+                splineContainers[RoadHierarchyGroup.TrunkPrimary].container,
+                splineContainers[RoadHierarchyGroup.Secondary].container
+            };
         }
 
         internal static void AddMeshWithChunkFlush(
@@ -1629,10 +1643,15 @@ namespace Quadradinho.Editor
             return hiace;
         }
 
-        private static StopZoneController[] BuildPlayableStops(SnapResult[] stopSnaps, LuandaGameClock clock)
+        private static StopZoneController[] BuildPlayableStops(
+            SnapResult[] stopSnaps,
+            LuandaGameClock clock,
+            MaterialsBundle mats)
         {
             var worldRoot = new GameObject("Phase2_WorldSystem");
             var zones = new StopZoneController[LuandaCentralStops.Length];
+
+            Mesh beaconMesh = CreateAndSaveStopBeaconMesh();
 
             for (int i = 0; i < LuandaCentralStops.Length; i++)
             {
@@ -1678,10 +1697,95 @@ namespace Quadradinho.Editor
                 zoneSo.FindProperty("spawner").objectReferenceValue = spawner;
                 zoneSo.ApplyModifiedPropertiesWithoutUndo();
 
+                // Hovering lightweight beacon signaling waiting queues & active stop state
+                var beaconGo = new GameObject("StopBeaconVisual");
+                beaconGo.transform.SetParent(stopGo.transform, false);
+                beaconGo.transform.localPosition = new Vector3(0f, 4.6f, 0f);
+                var beaconMf = beaconGo.AddComponent<MeshFilter>();
+                beaconMf.sharedMesh = beaconMesh;
+                var beaconMr = beaconGo.AddComponent<MeshRenderer>();
+                beaconMr.sharedMaterial = mats.BeaconWaiting;
+                beaconMr.shadowCastingMode = ShadowCastingMode.Off;
+                beaconMr.receiveShadows = false;
+                var beaconMarker = beaconGo.AddComponent<StopZoneBeaconMarker>();
+                var bmSo = new SerializedObject(beaconMarker);
+                bmSo.FindProperty("stopZone").objectReferenceValue = zone;
+                bmSo.FindProperty("diamondRenderer").objectReferenceValue = beaconMr;
+                bmSo.FindProperty("waitingMaterial").objectReferenceValue = mats.BeaconWaiting;
+                bmSo.FindProperty("activeStopMaterial").objectReferenceValue = mats.BeaconActive;
+                bmSo.FindProperty("baseLocalY").floatValue = 4.6f;
+                bmSo.ApplyModifiedPropertiesWithoutUndo();
+
                 zones[i] = zone;
             }
 
             return zones;
+        }
+
+        private static Mesh CreateAndSaveStopBeaconMesh()
+        {
+            const float rx = 0.72f;
+            const float ry = 1.25f;
+            Vector3 top = new Vector3(0f, ry, 0f);
+            Vector3 bottom = new Vector3(0f, -ry, 0f);
+            Vector3 p0 = new Vector3(0f, 0f, rx);
+            Vector3 p1 = new Vector3(rx, 0f, 0f);
+            Vector3 p2 = new Vector3(0f, 0f, -rx);
+            Vector3 p3 = new Vector3(-rx, 0f, 0f);
+
+            var verts = new Vector3[]
+            {
+                top, p0, p1,
+                top, p1, p2,
+                top, p2, p3,
+                top, p3, p0,
+                bottom, p1, p0,
+                bottom, p2, p1,
+                bottom, p3, p2,
+                bottom, p0, p3
+            };
+            var tris = new int[verts.Length];
+            for (int i = 0; i < verts.Length; i++) tris[i] = i;
+
+            var mesh = new Mesh { name = "Stop_Beacon_Mesh", vertices = verts, triangles = tris };
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            AssetDatabase.CreateAsset(mesh, $"{GeneratedMeshesFolder}/Stop_Beacon_Mesh.asset");
+            return mesh;
+        }
+
+        private static LuandaAmbientTrafficSystem SetupAmbientTraffic(
+            LuandaGameClock clock,
+            GameObject hiaceGo,
+            SplineContainer[] trafficSplines,
+            MaterialsBundle mats)
+        {
+            var go = new GameObject("Luanda_AmbientTraffic_System");
+            var traffic = go.AddComponent<LuandaAmbientTrafficSystem>();
+
+            var so = new SerializedObject(traffic);
+            so.FindProperty("gameClock").objectReferenceValue = clock;
+            so.FindProperty("playerVehicle").objectReferenceValue = hiaceGo != null ? hiaceGo.transform : null;
+
+            SerializedProperty spProp = so.FindProperty("splineContainers");
+            spProp.arraySize = trafficSplines != null ? trafficSplines.Length : 0;
+            if (trafficSplines != null)
+            {
+                for (int i = 0; i < trafficSplines.Length; i++)
+                {
+                    spProp.GetArrayElementAtIndex(i).objectReferenceValue = trafficSplines[i];
+                }
+            }
+
+            so.FindProperty("candongueiroWhiteMaterial").objectReferenceValue = mats.BodyWhite;
+            so.FindProperty("candongueiroBlueMaterial").objectReferenceValue = mats.CandongueiroBlue;
+            so.FindProperty("rivalSilverMaterial").objectReferenceValue = mats.RivalSilver;
+            so.FindProperty("rivalSandMaterial").objectReferenceValue = mats.RivalSand;
+            so.FindProperty("sedanTerracottaMaterial").objectReferenceValue = mats.LandmarkTerracotta;
+            so.FindProperty("darkTrimMaterial").objectReferenceValue = mats.DarkTrim;
+            so.ApplyModifiedPropertiesWithoutUndo();
+
+            return traffic;
         }
 
         private static void WireBoardingResolverAndUgs(
@@ -1729,7 +1833,8 @@ namespace Quadradinho.Editor
             LuandaGameClock gameClock,
             AIConductorBehavior playerCond,
             VehicleQualityComponent playerQual,
-            BoardingResolverComponent resolver)
+            BoardingResolverComponent resolver,
+            LuandaAmbientTrafficSystem trafficSystem)
         {
             PanelSettings panelSettings = AssetDatabase.LoadAssetAtPath<PanelSettings>(PanelSettingsPath);
             VisualTreeAsset hudUxml = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(HudUxmlPath);
@@ -1751,6 +1856,7 @@ namespace Quadradinho.Editor
             hudSo.FindProperty("conductorBehavior").objectReferenceValue = playerCond;
             hudSo.FindProperty("vehicleQuality").objectReferenceValue = playerQual;
             hudSo.FindProperty("boardingResolver").objectReferenceValue = resolver;
+            hudSo.FindProperty("ambientTraffic").objectReferenceValue = trafficSystem;
             hudSo.ApplyModifiedPropertiesWithoutUndo();
         }
 
@@ -1789,6 +1895,11 @@ namespace Quadradinho.Editor
                 LandmarkTerracotta = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_LandmarkRed.mat", ParseHex("#9E4735"), 0.04f, 0.24f),
                 CandongueiroBlue = LoadRequiredMaterial("Assets/_Project/Materials/Mat_Hiace_CandongueiroBlue.mat"),
                 BodyWhite = LoadRequiredMaterial("Assets/_Project/Materials/Mat_Hiace_BodyWhite.mat"),
+                RivalSilver = LoadRequiredMaterial("Assets/_Project/Materials/Mat_Rival_HyundaiSilver.mat"),
+                RivalSand = LoadRequiredMaterial("Assets/_Project/Materials/Mat_Rival_UrvanSand.mat"),
+                DarkTrim = LoadRequiredMaterial("Assets/_Project/Materials/Mat_Hiace_DarkTrim.mat"),
+                BeaconWaiting = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_BeaconWaiting.mat", ParseHex("#F59E0B"), 0.1f, 0.7f, emission: new Color(1.4f, 0.9f, 0.12f)),
+                BeaconActive = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_BeaconActive.mat", ParseHex("#10B981"), 0.1f, 0.7f, emission: new Color(0.15f, 1.45f, 0.85f)),
                 BuildingWarm = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_BuildingWarm.mat", new Color(0.76f, 0.63f, 0.49f), 0f, 0.25f),
                 BuildingConcrete = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_BuildingConcrete.mat", new Color(0.56f, 0.59f, 0.63f), 0.05f, 0.35f)
             };
