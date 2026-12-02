@@ -34,7 +34,9 @@ namespace Quadradinho.Editor
             private readonly Dictionary<long, List<int>> _buckets = new Dictionary<long, List<int>>();
             private readonly List<RoadSegmentEntry> _segments = new List<RoadSegmentEntry>(4096);
 
-            public RoadSpatialIndex(List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads)
+            public RoadSpatialIndex(
+                List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
+                IReadOnlyList<LuandaCircuitBoundariesBuilder.GhostRoadSegment> ghostRoads = null)
             {
                 for (int r = 0; r < roads.Count; r++)
                 {
@@ -43,29 +45,42 @@ namespace Quadradinho.Editor
                     Vector3[] pts = road.Points;
                     for (int i = 0; i < pts.Length - 1; i++)
                     {
-                        int segIndex = _segments.Count;
-                        var seg = new RoadSegmentEntry(pts[i], pts[i + 1], halfW);
-                        _segments.Add(seg);
+                        AddSegment(pts[i], pts[i + 1], halfW);
+                    }
+                }
 
-                        float pad = halfW + 2f;
-                        int minBx = Mathf.FloorToInt((Mathf.Min(seg.A.x, seg.B.x) - pad) / SpatialBucketSize);
-                        int maxBx = Mathf.FloorToInt((Mathf.Max(seg.A.x, seg.B.x) + pad) / SpatialBucketSize);
-                        int minBz = Mathf.FloorToInt((Mathf.Min(seg.A.y, seg.B.y) - pad) / SpatialBucketSize);
-                        int maxBz = Mathf.FloorToInt((Mathf.Max(seg.A.y, seg.B.y) + pad) / SpatialBucketSize);
+                if (ghostRoads != null)
+                {
+                    for (int g = 0; g < ghostRoads.Count; g++)
+                    {
+                        AddSegment(ghostRoads[g].Start, ghostRoads[g].End, ghostRoads[g].WidthMeters * 0.5f);
+                    }
+                }
+            }
 
-                        for (int bz = minBz; bz <= maxBz; bz++)
+            private void AddSegment(Vector3 a, Vector3 b, float halfW)
+            {
+                int segIndex = _segments.Count;
+                var seg = new RoadSegmentEntry(a, b, halfW);
+                _segments.Add(seg);
+
+                float pad = halfW + 2f;
+                int minBx = Mathf.FloorToInt((Mathf.Min(seg.A.x, seg.B.x) - pad) / SpatialBucketSize);
+                int maxBx = Mathf.FloorToInt((Mathf.Max(seg.A.x, seg.B.x) + pad) / SpatialBucketSize);
+                int minBz = Mathf.FloorToInt((Mathf.Min(seg.A.y, seg.B.y) - pad) / SpatialBucketSize);
+                int maxBz = Mathf.FloorToInt((Mathf.Max(seg.A.y, seg.B.y) + pad) / SpatialBucketSize);
+
+                for (int bz = minBz; bz <= maxBz; bz++)
+                {
+                    for (int bx = minBx; bx <= maxBx; bx++)
+                    {
+                        long key = PackKey(bx, bz);
+                        if (!_buckets.TryGetValue(key, out List<int> list))
                         {
-                            for (int bx = minBx; bx <= maxBx; bx++)
-                            {
-                                long key = PackKey(bx, bz);
-                                if (!_buckets.TryGetValue(key, out List<int> list))
-                                {
-                                    list = new List<int>(8);
-                                    _buckets[key] = list;
-                                }
-                                list.Add(segIndex);
-                            }
+                            list = new List<int>(8);
+                            _buckets[key] = list;
                         }
+                        list.Add(segIndex);
                     }
                 }
             }
@@ -205,22 +220,32 @@ namespace Quadradinho.Editor
             Vector3 hiaceSpawnPoint,
             LuandaGeoJsonRoadImporter.SnapResult[] stopSnaps,
             LuandaGeoJsonRoadImporter.MaterialsBundle mats,
-            ref int meshChunkCount)
+            ref int meshChunkCount,
+            IReadOnlyList<(Vector2 center, float radius)> extraReservedAreas = null,
+            IReadOnlyList<LuandaCircuitBoundariesBuilder.GhostRoadSegment> ghostRoads = null)
         {
             var blockoutRoot = new GameObject("Luanda_UrbanBlockout");
             blockoutRoot.isStatic = true;
 
             var coast = LuandaGeoJsonRoadImporter.BuildCoastalEnvelope(roads, mapBounds);
-            var spatialIndex = new RoadSpatialIndex(roads);
+            var spatialIndex = new RoadSpatialIndex(roads, ghostRoads);
             var ctx = new SceneryBatchContext(blockoutRoot.transform, mats, coast, spatialIndex)
             {
                 MeshChunkCount = meshChunkCount
             };
 
-            var reservedAreas = new List<(Vector2 center, float radius)>(16)
+            var reservedAreas = new List<(Vector2 center, float radius)>(32)
             {
                 (new Vector2(hiaceSpawnPoint.x, hiaceSpawnPoint.z), 20f)
             };
+
+            if (extraReservedAreas != null)
+            {
+                for (int i = 0; i < extraReservedAreas.Count; i++)
+                {
+                    reservedAreas.Add(extraReservedAreas[i]);
+                }
+            }
 
             for (int i = 0; i < stopSnaps.Length; i++)
             {
@@ -709,7 +734,7 @@ namespace Quadradinho.Editor
                     float cz = minZ + (gz + 0.5f) * cellSize;
                     if (!ctx.Coast.IsFootprintOnDryGround(cx, cz, halfExtent: 8f)) continue;
                     if (IsInsideReservedArea(cx, cz, 8.5f, reservedAreas)) continue;
-                    if (ctx.SpatialIndex.ComputeNearestEdgeClearance(cx, cz) < 7.2f) continue;
+                    if (ctx.SpatialIndex.ComputeNearestEdgeClearance(cx, cz) < 8.5f) continue;
 
                     float distFromMutamba = Mathf.Sqrt(cx * cx + cz * cz);
                     bool isDowntownTower = distFromMutamba < 260f && (hash % 5 == 0);

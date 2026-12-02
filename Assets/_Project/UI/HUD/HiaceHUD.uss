@@ -321,6 +321,27 @@
 
 .flex-spacer {
     flex-grow: 1;
+    align-items: center;
+}
+
+.boundary-notice-banner {
+    max-width: 620px;
+    background-color: rgba(15, 23, 42, 0.90);
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: rgba(245, 158, 11, 0.55);
+    border-left-width: 4px;
+    border-left-color: var(--color-amber);
+    padding: 7px 14px;
+    margin-top: 8px;
+}
+
+.boundary-notice-label {
+    font-size: 13px;
+    -unity-font-style: bold;
+    color: #FDE68A;
+    white-space: normal;
+    -unity-text-align: middle-center;
 }
 
 .bottom-row {

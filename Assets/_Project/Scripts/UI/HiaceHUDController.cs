@@ -95,6 +95,9 @@ namespace Quadradinho.UI
         private Label _corridorTickerLabel;
         private Label _routeRevenueLabel;
         private Label _stopNoticeLabel;
+        private VisualElement _boundaryNoticeBanner;
+        private Label _boundaryNoticeLabel;
+        private float _boundaryNoticeTimer;
         private Label _passengersBtnLabel;
         private Label _cameraBtnLabel;
         private Label _speedValueLabel;
@@ -191,6 +194,15 @@ namespace Quadradinho.UI
             {
                 RefreshLiveTelemetry();
             }
+
+            if (_boundaryNoticeTimer > 0f)
+            {
+                _boundaryNoticeTimer -= Time.unscaledDeltaTime;
+                if (_boundaryNoticeTimer <= 0f && _boundaryNoticeBanner != null)
+                {
+                    _boundaryNoticeBanner.style.display = DisplayStyle.None;
+                }
+            }
         }
 
         public void BindVehicle(
@@ -227,6 +239,8 @@ namespace Quadradinho.UI
             _touchRightHeld = false;
             if (_closureModal != null) _closureModal.style.display = DisplayStyle.None;
             if (_stopNoticeLabel != null) _stopNoticeLabel.style.display = DisplayStyle.None;
+            _boundaryNoticeTimer = 0f;
+            if (_boundaryNoticeBanner != null) _boundaryNoticeBanner.style.display = DisplayStyle.None;
             SetTouchControlsVisible(true);
             ApplySafeArea();
             SetShowcaseTelemetry(
@@ -368,6 +382,15 @@ namespace Quadradinho.UI
             {
                 RefreshLiveTelemetry();
             }
+
+            if (_boundaryNoticeTimer > 0f)
+            {
+                _boundaryNoticeTimer -= Time.unscaledDeltaTime;
+                if (_boundaryNoticeTimer <= 0f && _boundaryNoticeBanner != null)
+                {
+                    _boundaryNoticeBanner.style.display = DisplayStyle.None;
+                }
+            }
         }
 
         private void QueryElements(VisualElement root)
@@ -398,6 +421,8 @@ namespace Quadradinho.UI
             _corridorTickerLabel = root.Q<Label>("corridorTickerLabel");
             _routeRevenueLabel = root.Q<Label>("routeRevenueLabel");
             _stopNoticeLabel = root.Q<Label>("stopNoticeLabel");
+            _boundaryNoticeBanner = root.Q<VisualElement>("boundaryNoticeBanner");
+            _boundaryNoticeLabel = root.Q<Label>("boundaryNoticeLabel");
             _passengersBtnLabel = root.Q<Label>("passengersBtnLabel");
             _cameraBtnLabel = root.Q<Label>("cameraBtnLabel");
             _speedValueLabel = root.Q<Label>("speedValueLabel");
@@ -444,6 +469,7 @@ namespace Quadradinho.UI
             if (_closureContinueBtn != null) _closureContinueBtn.clicked += HandleClosureContinueClicked;
             if (_closureGoGarageBtn != null) _closureGoGarageBtn.clicked += HandleGarageClicked;
             if (boardingResolver != null) boardingResolver.OnStatusBannerUpdated += HandleStopNotice;
+            CircuitBoundaryTrigger.OnBoundaryNoticeRequested += ShowBoundaryNotice;
 
             _leftManipulator = new TouchHoldManipulator(pressed =>
             {
@@ -484,6 +510,7 @@ namespace Quadradinho.UI
             if (_closureContinueBtn != null) _closureContinueBtn.clicked -= HandleClosureContinueClicked;
             if (_closureGoGarageBtn != null) _closureGoGarageBtn.clicked -= HandleGarageClicked;
             if (boardingResolver != null) boardingResolver.OnStatusBannerUpdated -= HandleStopNotice;
+            CircuitBoundaryTrigger.OnBoundaryNoticeRequested -= ShowBoundaryNotice;
 
             if (_steerLeftBtn != null && _leftManipulator != null) _steerLeftBtn.RemoveManipulator(_leftManipulator);
             if (_steerRightBtn != null && _rightManipulator != null) _steerRightBtn.RemoveManipulator(_rightManipulator);
@@ -618,6 +645,25 @@ namespace Quadradinho.UI
             if (_stopNoticeLabel == null) return;
             _stopNoticeLabel.text = message;
             _stopNoticeLabel.style.display = string.IsNullOrEmpty(message) ? DisplayStyle.None : DisplayStyle.Flex;
+        }
+
+        public void ShowBoundaryNotice(string message, float durationSeconds = 4.5f)
+        {
+            if (_boundaryNoticeBanner == null || _boundaryNoticeLabel == null)
+            {
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(message))
+            {
+                _boundaryNoticeTimer = 0f;
+                _boundaryNoticeBanner.style.display = DisplayStyle.None;
+                return;
+            }
+
+            _boundaryNoticeLabel.text = message;
+            _boundaryNoticeBanner.style.display = DisplayStyle.Flex;
+            _boundaryNoticeTimer = Mathf.Max(0.5f, durationSeconds);
         }
 
         private void RefreshLiveTelemetry()
