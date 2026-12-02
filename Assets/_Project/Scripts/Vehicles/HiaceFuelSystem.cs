@@ -45,6 +45,11 @@ namespace Quadradinho.Vehicles
         public double DistanceTraveledKm { get; private set; }
         public double LitersConsumedTotal { get; private set; }
         public double InstantLitersPer100Km { get; private set; }
+        public double InstantLitersPerHour { get; private set; }
+        public double CurrentSpeedKmh { get; private set; }
+        public double EffectiveIdleLitersPerHour => activeSpec != null
+            ? activeSpec.idleConsumptionLitersPerHour + (IsAcRunning ? activeSpec.acExtraConsumptionLitersPerHour : 0f)
+            : 0.85;
         public double AverageLitersPer100Km =>
             DistanceTraveledKm > 0.01 ? (LitersConsumedTotal / DistanceTraveledKm) * 100.0 : 0.0;
         public decimal TotalFuelCostKz { get; private set; }
@@ -177,6 +182,8 @@ namespace Quadradinho.Vehicles
             DistanceTraveledKm = 0.0;
             LitersConsumedTotal = 0.0;
             InstantLitersPer100Km = 0.0;
+            InstantLitersPerHour = 0.0;
+            CurrentSpeedKmh = 0.0;
             TotalFuelCostKz = 0m;
             OnTelemetryUpdated?.Invoke();
         }
@@ -199,9 +206,11 @@ namespace Quadradinho.Vehicles
                 return;
             }
 
+            CurrentSpeedKmh = Math.Max(0f, speedKmh);
             if (IsOutOfFuel)
             {
                 InstantLitersPer100Km = 0.0;
+                InstantLitersPerHour = 0.0;
                 return;
             }
 
@@ -226,6 +235,7 @@ namespace Quadradinho.Vehicles
             DistanceTraveledKm += step.DistanceDeltaKm;
             LitersConsumedTotal += burned;
             InstantLitersPer100Km = step.InstantLitersPer100Km;
+            InstantLitersPerHour = step.InstantLitersPerHour;
             TotalFuelCostKz += (decimal)burned * EffectiveFuelPricePerLiterKz;
 
             OnTelemetryUpdated?.Invoke();

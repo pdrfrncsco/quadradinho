@@ -45,7 +45,10 @@ namespace Quadradinho.Editor
         private const double DefaultOriginLon = 13.2343;
         private const double MetersPerDegreeLat = 111320.0;
         private const int MaxVerticesPerCombinedChunk = 48000;
-        private const float GroundElevationY = -0.08f;
+        internal const float GroundElevationY = -0.10f;
+        private const float BayWaterElevationY = -0.25f;
+        private const float CurbElevationY = -0.02f;
+        private const float CurbWidthMeters = 0.45f;
 
         private string _geoJsonPath = DefaultGeoJsonPath;
         private float _worldScale = 0.40f;
@@ -98,7 +101,7 @@ namespace Quadradinho.Editor
             }
         }
 
-        private sealed class RoadFeatureData
+        internal sealed class RoadFeatureData
         {
             public string RoadName;
             public string Highway;
@@ -115,7 +118,7 @@ namespace Quadradinho.Editor
             public float BaseY;
         }
 
-        private readonly struct StopGeoAnchor
+        internal readonly struct StopGeoAnchor
         {
             public readonly string ObjectName;
             public readonly string AssetFileName;
@@ -135,7 +138,7 @@ namespace Quadradinho.Editor
             }
         }
 
-        private struct SnapResult
+        internal struct SnapResult
         {
             public bool Found;
             public Vector3 Point;
@@ -146,19 +149,27 @@ namespace Quadradinho.Editor
             public float DistanceSq;
         }
 
-        private sealed class MaterialsBundle
+        internal sealed class MaterialsBundle
         {
             public Material Asphalt;
             public Material Curb;
             public Material LaneLine;
             public Material Ground;
+            public Material BayWater;
+            public Material Sidewalk;
+            public Material PoleMetal;
+            public Material LampGlow;
+            public Material TreeTrunk;
+            public Material FoliageGreen;
+            public Material FoliageGold;
+            public Material LandmarkTerracotta;
             public Material CandongueiroBlue;
             public Material BodyWhite;
             public Material BuildingWarm;
             public Material BuildingConcrete;
         }
 
-        private sealed class ChunkAccumulator
+        internal sealed class ChunkAccumulator
         {
             public readonly List<Mesh> PendingMeshes = new List<Mesh>();
             public int PendingVertexCount;
@@ -169,7 +180,7 @@ namespace Quadradinho.Editor
             public int SegmentCount;
         }
 
-        private static readonly StopGeoAnchor[] LuandaCentralStops =
+        internal static readonly StopGeoAnchor[] LuandaCentralStops =
         {
             new StopGeoAnchor("StopZone_Mutamba", "BusStop_Mutamba.asset", "Terminal_Mutamba_Bay", -8.8147, 13.2343, 101),
             new StopGeoAnchor("StopZone_SaoPaulo", "BusStop_SaoPaulo.asset", "Terminal_SaoPaulo_Bay", -8.8110, 13.2522, 202),
@@ -207,7 +218,7 @@ namespace Quadradinho.Editor
                 _lastReport = BuildRealMapScene(_geoJsonPath, _worldScale, _originLat, _originLon, generateBlockout: true, updateBuildSettings: true);
             }
 
-            if (GUILayout.Button("Gerar Blockout de Prédios e Marcos", GUILayout.Height(28f)))
+            if (GUILayout.Button("Gerar Cenário Modular Urbano e Marcos", GUILayout.Height(28f)))
             {
                 GenerateBlockoutOnly(_geoJsonPath, _worldScale, _originLat, _originLon);
             }
@@ -270,7 +281,8 @@ namespace Quadradinho.Editor
             var gameClock = clockGo.AddComponent<LuandaGameClock>();
 
             Bounds mapBounds = ComputeRoadsBounds(roads);
-            CreateGroundPlane(mapBounds, mats.Ground);
+            CreateGroundPlane(roads, mapBounds, mats.Ground);
+            CreateLuandaBayWater(mapBounds, mats.BayWater);
 
             int meshChunks = 0;
             BuildRoadNetwork(roads, mats, out int trunkPrimary, out int secondary, out int tertiary, out int unpavedCount, ref meshChunks);
@@ -384,6 +396,7 @@ namespace Quadradinho.Editor
             DestroyExistingGameObject("Luanda_RoadNetwork");
             DestroyExistingGameObject("Luanda_UrbanBlockout");
             DestroyExistingGameObject("Luanda_Ground");
+            DestroyExistingGameObject("Luanda_Bay_Water");
 
             if (AssetDatabase.IsValidFolder(GeneratedMeshesFolder))
             {
@@ -535,16 +548,16 @@ namespace Quadradinho.Editor
         {
             if (isTunnel || layer < 0)
             {
-                // Always stay strictly above Luanda_Ground (Y = -0.08f) so continuous terrain collider never blocks driving.
-                return -0.015f;
+                // Above Luanda_Ground (-0.10f) and below flat surface asphalt.
+                return -0.03f;
             }
 
             if (isRoundabout || hierarchy == RoadHierarchyGroup.TrunkPrimary)
             {
-                return 0.02f;
+                return 0.03f;
             }
 
-            return hierarchy == RoadHierarchyGroup.Secondary ? 0.01f : 0.00f;
+            return hierarchy == RoadHierarchyGroup.Secondary ? 0.015f : 0.00f;
         }
 
         private static List<Vector3> SubdivideBridgeElevation(List<Vector3> points, float baseY)
@@ -689,8 +702,8 @@ namespace Quadradinho.Editor
                         ref meshChunkCount);
                 }
 
-                // 3. Build curbs / shoulders
-                Mesh curbMesh = BuildCurbMeshes(road.Points, road.WidthMeters, curbWidth: 0.55f, curbHeight: 0.06f);
+                // 3. Build curbs / shoulders strictly below asphalt at intersections (Y = -0.02f, 0.45m wide)
+                Mesh curbMesh = BuildCurbMeshes(road.Points, road.WidthMeters, curbWidth: CurbWidthMeters);
                 if (curbMesh != null && curbMesh.vertexCount > 0)
                 {
                     AddMeshWithChunkFlush(
@@ -703,11 +716,11 @@ namespace Quadradinho.Editor
                         ref meshChunkCount);
                 }
 
-                // 4. Center dashed lane markings on trunk / primary / secondary
+                // 4. Center dashed lane markings on trunk / primary / secondary (+0.01f above road asphalt)
                 bool drawsCenterLine = road.Highway == "trunk" || road.Highway == "primary" || road.Highway == "secondary";
                 if (drawsCenterLine)
                 {
-                    Mesh dashMesh = BuildCenterDashLinesMesh(road.Points, dashWidth: 0.22f, dashLength: 3.2f, gapLength: 4.3f, verticalOffset: 0.014f);
+                    Mesh dashMesh = BuildCenterDashLinesMesh(road.Points, dashWidth: 0.22f, dashLength: 3.2f, gapLength: 4.3f, verticalOffset: 0.01f);
                     if (dashMesh != null && dashMesh.vertexCount > 0)
                     {
                         AddMeshWithChunkFlush(
@@ -751,7 +764,7 @@ namespace Quadradinho.Editor
             }
         }
 
-        private static void AddMeshWithChunkFlush(
+        internal static void AddMeshWithChunkFlush(
             ChunkAccumulator acc,
             Mesh pieceMesh,
             Transform parent,
@@ -770,7 +783,7 @@ namespace Quadradinho.Editor
             acc.PendingVertexCount += pieceMesh.vertexCount;
         }
 
-        private static void FlushChunkAccumulator(
+        internal static void FlushChunkAccumulator(
             ChunkAccumulator acc,
             Transform parent,
             string chunkPrefix,
@@ -883,7 +896,7 @@ namespace Quadradinho.Editor
             return mesh;
         }
 
-        private static Mesh BuildCurbMeshes(Vector3[] points, float roadWidth, float curbWidth, float curbHeight)
+        private static Mesh BuildCurbMeshes(Vector3[] points, float roadWidth, float curbWidth)
         {
             if (points == null || points.Length < 2) return null;
 
@@ -906,8 +919,15 @@ namespace Quadradinho.Editor
                     if (i > 0) dist += Vector3.Distance(points[i - 1], points[i]);
 
                     Vector3 unitMiter = ComputeMiterRight(points, i, 1f);
-                    Vector3 inner = points[i] + unitMiter * (side * halfRoad) + new Vector3(0f, curbHeight, 0f);
-                    Vector3 outer = points[i] + unitMiter * (side * outerOffset) + new Vector3(0f, curbHeight, 0f);
+                    // Flat roads use Y = -0.02f so perpendicular road asphalt passes cleanly on top at intersections;
+                    // bridges keep curbs 0.02m underneath their elevated deck.
+                    float curbY = points[i].y > 0.08f
+                        ? points[i].y - 0.02f
+                        : (points[i].y < -0.02f ? points[i].y - 0.02f : CurbElevationY);
+
+                    Vector3 basePt = new Vector3(points[i].x, curbY, points[i].z);
+                    Vector3 inner = basePt + unitMiter * (side * halfRoad);
+                    Vector3 outer = basePt + unitMiter * (side * outerOffset);
 
                     if (side > 0)
                     {
@@ -1077,34 +1097,217 @@ namespace Quadradinho.Editor
             return initialized ? bounds : new Bounds(Vector3.zero, new Vector3(1000f, 10f, 1000f));
         }
 
-        private static void CreateGroundPlane(Bounds mapBounds, Material groundMat)
+        internal readonly struct CoastalEnvelope
         {
-            float sizeX = mapBounds.size.x + 520f;
-            float sizeZ = mapBounds.size.z + 520f;
-            Vector3 center = new Vector3(mapBounds.center.x, GroundElevationY, mapBounds.center.z);
+            public readonly float MinX;
+            public readonly float MaxX;
+            public readonly float MinZ;
+            public readonly float MaxZ;
+            public readonly int Cells;
+            public readonly float StepX;
+            public readonly float StepZ;
+            private readonly float[] _coastWestXByZ;
+            private readonly float[] _coastNorthZByX;
 
-            float hx = sizeX * 0.5f;
-            float hz = sizeZ * 0.5f;
+            public CoastalEnvelope(
+                float minX, float maxX, float minZ, float maxZ, int cells, float stepX, float stepZ,
+                float[] coastWestXByZ, float[] coastNorthZByX)
+            {
+                MinX = minX;
+                MaxX = maxX;
+                MinZ = minZ;
+                MaxZ = maxZ;
+                Cells = cells;
+                StepX = stepX;
+                StepZ = stepZ;
+                _coastWestXByZ = coastWestXByZ;
+                _coastNorthZByX = coastNorthZByX;
+            }
+
+            public bool IsCellInBayWater(int gx, int gz)
+            {
+                float cellCenterX = MinX + (gx + 0.5f) * StepX;
+                float cellCenterZ = MinZ + (gz + 0.5f) * StepZ;
+                return cellCenterX < _coastWestXByZ[gz] || (cellCenterX < 1420f && cellCenterZ > _coastNorthZByX[gx]);
+            }
+
+            public bool IsPointInBayWater(float x, float z, float inwardLandMarginMeters = 0f)
+            {
+                if (_coastWestXByZ == null || _coastNorthZByX == null || Cells <= 0)
+                {
+                    return false;
+                }
+
+                int gx = Mathf.Clamp(Mathf.FloorToInt((x - MinX) / StepX), 0, Cells - 1);
+                int gz = Mathf.Clamp(Mathf.FloorToInt((z - MinZ) / StepZ), 0, Cells - 1);
+                return IsCellInBayWater(gx, gz)
+                    || x < (_coastWestXByZ[gz] + inwardLandMarginMeters)
+                    || (x < 1420f && z > (_coastNorthZByX[gx] - inwardLandMarginMeters));
+            }
+
+            public bool IsFootprintOnDryGround(float cx, float cz, float halfExtent)
+            {
+                return !IsPointInBayWater(cx - halfExtent, cz - halfExtent, 4f)
+                    && !IsPointInBayWater(cx + halfExtent, cz - halfExtent, 4f)
+                    && !IsPointInBayWater(cx - halfExtent, cz + halfExtent, 4f)
+                    && !IsPointInBayWater(cx + halfExtent, cz + halfExtent, 4f);
+            }
+        }
+
+        internal static CoastalEnvelope BuildCoastalEnvelope(List<RoadFeatureData> roads, Bounds mapBounds)
+        {
+            const float marginSouthEast = 280f;
+            float minX = mapBounds.min.x - 24f;
+            float maxX = mapBounds.max.x + marginSouthEast;
+            float minZ = mapBounds.min.z - marginSouthEast;
+            float maxZ = mapBounds.max.z + 180f;
+
+            const int cells = 32;
+            float stepX = (maxX - minX) / cells;
+            float stepZ = (maxZ - minZ) / cells;
+
+            var minRoadXByZ = new float[cells];
+            var maxRoadZByX = new float[cells];
+            for (int i = 0; i < cells; i++)
+            {
+                minRoadXByZ[i] = float.MaxValue;
+                maxRoadZByX[i] = float.MinValue;
+            }
+
+            for (int r = 0; r < roads.Count; r++)
+            {
+                Vector3[] pts = roads[r].Points;
+                for (int p = 0; p < pts.Length; p++)
+                {
+                    int bx = Mathf.Clamp(Mathf.FloorToInt((pts[p].x - minX) / stepX), 0, cells - 1);
+                    int bz = Mathf.Clamp(Mathf.FloorToInt((pts[p].z - minZ) / stepZ), 0, cells - 1);
+                    if (pts[p].x < minRoadXByZ[bz]) minRoadXByZ[bz] = pts[p].x;
+                    if (pts[p].z > maxRoadZByX[bx]) maxRoadZByX[bx] = pts[p].z;
+                }
+            }
+
+            for (int i = 1; i < cells; i++)
+            {
+                if (minRoadXByZ[i] == float.MaxValue) minRoadXByZ[i] = minRoadXByZ[i - 1];
+                if (maxRoadZByX[i] == float.MinValue) maxRoadZByX[i] = maxRoadZByX[i - 1];
+            }
+            for (int i = cells - 2; i >= 0; i--)
+            {
+                if (minRoadXByZ[i] == float.MaxValue) minRoadXByZ[i] = minRoadXByZ[i + 1];
+                if (maxRoadZByX[i] == float.MinValue) maxRoadZByX[i] = maxRoadZByX[i + 1];
+            }
+
+            var coastWestXByZ = new float[cells];
+            var coastNorthZByX = new float[cells];
+            for (int i = 0; i < cells; i++)
+            {
+                coastWestXByZ[i] = minRoadXByZ[i] < float.MaxValue ? minRoadXByZ[i] - 24f : mapBounds.min.x - 24f;
+                coastNorthZByX[i] = maxRoadZByX[i] > float.MinValue ? maxRoadZByX[i] + 24f : mapBounds.max.z + 24f;
+            }
+
+            return new CoastalEnvelope(minX, maxX, minZ, maxZ, cells, stepX, stepZ, coastWestXByZ, coastNorthZByX);
+        }
+
+        private static void CreateGroundPlane(List<RoadFeatureData> roads, Bounds mapBounds, Material groundMat)
+        {
+            CoastalEnvelope coast = BuildCoastalEnvelope(roads, mapBounds);
+            float minX = coast.MinX;
+            float maxX = coast.MaxX;
+            float minZ = coast.MinZ;
+            float maxZ = coast.MaxZ;
+            int cells = coast.Cells;
+
+            int vertCount = (cells + 1) * (cells + 1);
+            var verts = new Vector3[vertCount];
+            var normals = new Vector3[vertCount];
+            var uvs = new Vector2[vertCount];
+            var tris = new List<int>(cells * cells * 6);
+
+            for (int gz = 0; gz <= cells; gz++)
+            {
+                float tz = gz / (float)cells;
+                float pz = Mathf.Lerp(minZ, maxZ, tz);
+                for (int gx = 0; gx <= cells; gx++)
+                {
+                    float tx = gx / (float)cells;
+                    float px = Mathf.Lerp(minX, maxX, tx);
+                    int vIdx = gz * (cells + 1) + gx;
+                    verts[vIdx] = new Vector3(px, 0f, pz);
+                    normals[vIdx] = Vector3.up;
+                    uvs[vIdx] = new Vector2((px - minX) / 24f, (pz - minZ) / 24f);
+                }
+            }
+
+            for (int gz = 0; gz < cells; gz++)
+            {
+                for (int gx = 0; gx < cells; gx++)
+                {
+                    // Omit western and northwestern coastal bay area beyond Marginal / Porto so Luanda_Bay_Water is visible.
+                    if (coast.IsCellInBayWater(gx, gz))
+                    {
+                        continue;
+                    }
+
+                    int bl = gz * (cells + 1) + gx;
+                    int br = bl + 1;
+                    int tl = bl + (cells + 1);
+                    int tr = tl + 1;
+                    tris.Add(bl);
+                    tris.Add(tl);
+                    tris.Add(br);
+                    tris.Add(br);
+                    tris.Add(tl);
+                    tris.Add(tr);
+                }
+            }
+
+            var mesh = new Mesh { name = "Luanda_Ground_Mesh", indexFormat = IndexFormat.UInt16 };
+            mesh.vertices = verts;
+            mesh.normals = normals;
+            mesh.uv = uvs;
+            mesh.SetTriangles(tris, 0);
+            mesh.RecalculateBounds();
+
+            AssetDatabase.CreateAsset(mesh, $"{GeneratedMeshesFolder}/Luanda_Ground_Mesh.asset");
+
+            var go = new GameObject("Luanda_Ground");
+            go.transform.position = new Vector3(0f, GroundElevationY, 0f);
+            go.isStatic = true;
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            go.AddComponent<MeshRenderer>().sharedMaterial = groundMat;
+            go.AddComponent<MeshCollider>().sharedMesh = mesh;
+
+            var tag = go.AddComponent<RoadSurfaceTag>();
+            tag.Configure(RoadSurfaceKind.Ground, "ground", "terrain", 1, 1);
+        }
+
+        private static void CreateLuandaBayWater(Bounds mapBounds, Material bayMat)
+        {
+            // Wide coastal plane framing West / Northwest of Av. 4 de Fevereiro (Marginal) at Y = -0.25f.
+            float minX = -2600f;
+            float maxX = mapBounds.max.x + 800f;
+            float minZ = mapBounds.min.z - 600f;
+            float maxZ = 2400f;
+
             const int cells = 16;
             int vertCount = (cells + 1) * (cells + 1);
             var verts = new Vector3[vertCount];
             var normals = new Vector3[vertCount];
             var uvs = new Vector2[vertCount];
             var tris = new int[cells * cells * 6];
-            float uTiles = sizeX / 24f;
-            float vTiles = sizeZ / 24f;
 
             for (int gz = 0; gz <= cells; gz++)
             {
                 float tz = gz / (float)cells;
-                float pz = Mathf.Lerp(-hz, hz, tz);
+                float pz = Mathf.Lerp(minZ, maxZ, tz);
                 for (int gx = 0; gx <= cells; gx++)
                 {
                     float tx = gx / (float)cells;
+                    float px = Mathf.Lerp(minX, maxX, tx);
                     int vIdx = gz * (cells + 1) + gx;
-                    verts[vIdx] = new Vector3(Mathf.Lerp(-hx, hx, tx), 0f, pz);
+                    verts[vIdx] = new Vector3(px, 0f, pz);
                     normals[vIdx] = Vector3.up;
-                    uvs[vIdx] = new Vector2(tx * uTiles, tz * vTiles);
+                    uvs[vIdx] = new Vector2((px - minX) / 60f, (pz - minZ) / 60f);
                 }
             }
 
@@ -1126,24 +1329,20 @@ namespace Quadradinho.Editor
                 }
             }
 
-            var mesh = new Mesh { name = "Luanda_Ground_Mesh", indexFormat = IndexFormat.UInt16 };
+            var mesh = new Mesh { name = "Luanda_Bay_Water_Mesh", indexFormat = IndexFormat.UInt16 };
             mesh.vertices = verts;
             mesh.normals = normals;
             mesh.uv = uvs;
             mesh.triangles = tris;
             mesh.RecalculateBounds();
 
-            AssetDatabase.CreateAsset(mesh, $"{GeneratedMeshesFolder}/Luanda_Ground_Mesh.asset");
+            AssetDatabase.CreateAsset(mesh, $"{GeneratedMeshesFolder}/Luanda_Bay_Water_Mesh.asset");
 
-            var go = new GameObject("Luanda_Ground");
-            go.transform.position = center;
+            var go = new GameObject("Luanda_Bay_Water");
+            go.transform.position = new Vector3(0f, BayWaterElevationY, 0f);
             go.isStatic = true;
             go.AddComponent<MeshFilter>().sharedMesh = mesh;
-            go.AddComponent<MeshRenderer>().sharedMaterial = groundMat;
-            go.AddComponent<MeshCollider>().sharedMesh = mesh;
-
-            var tag = go.AddComponent<RoadSurfaceTag>();
-            tag.Configure(RoadSurfaceKind.Ground, "ground", "terrain", 1, 1);
+            go.AddComponent<MeshRenderer>().sharedMaterial = bayMat;
         }
 
         private static SnapResult FindHiaceSpawnNearMutamba(List<RoadFeatureData> roads)
@@ -1220,114 +1419,11 @@ namespace Quadradinho.Editor
             MaterialsBundle mats,
             ref int meshChunkCount)
         {
-            var blockoutRoot = new GameObject("Luanda_UrbanBlockout");
-            blockoutRoot.isStatic = true;
-
-            // 1. Place Terminal Shelters beside the 4 real stops
-            for (int i = 0; i < stopSnaps.Length; i++)
-            {
-                SnapResult snap = stopSnaps[i];
-                if (!snap.Found) continue;
-
-                Vector3 right = Vector3.Cross(Vector3.up, snap.TangentForward).normalized;
-                Vector3 bayPos = snap.Point + right * (snap.RoadHalfWidth + 2.6f);
-                bayPos.y = snap.SurfaceY;
-
-                var bayGo = CreateChild(blockoutRoot.transform, LuandaCentralStops[i].BayName, isStatic: true);
-                bayGo.transform.position = bayPos;
-                bayGo.transform.rotation = Quaternion.LookRotation(snap.TangentForward, Vector3.up);
-
-                CreateStaticBox(bayGo.transform, "PillarFront", new Vector3(0f, 1.8f, 3.8f), new Vector3(0.35f, 3.6f, 0.35f), mats.CandongueiroBlue, true);
-                CreateStaticBox(bayGo.transform, "PillarBack", new Vector3(0f, 1.8f, -3.8f), new Vector3(0.35f, 3.6f, 0.35f), mats.CandongueiroBlue, true);
-                CreateStaticBox(bayGo.transform, "ShelterRoof", new Vector3(0.4f, 3.65f, 0f), new Vector3(3.0f, 0.25f, 8.4f), mats.BodyWhite, true);
-            }
-
-            // 2. Spatial occupancy grid so no building ever intrudes on any street or bus stop
-            const float cellSize = 15f;
-            float minX = mapBounds.min.x - 30f;
-            float minZ = mapBounds.min.z - 30f;
-            int cols = Mathf.Clamp(Mathf.CeilToInt((mapBounds.size.x + 60f) / cellSize), 1, 512);
-            int rows = Mathf.Clamp(Mathf.CeilToInt((mapBounds.size.z + 60f) / cellSize), 1, 512);
-
-            bool[] roadBlocked = new bool[cols * rows];
-            bool[] urbanCorridorNear = new bool[cols * rows];
-
-            for (int r = 0; r < roads.Count; r++)
-            {
-                RoadFeatureData road = roads[r];
-                float clearRadius = road.WidthMeters * 0.5f + 7.5f;
-                float corridorOuterRadius = road.Hierarchy == RoadHierarchyGroup.TrunkPrimary ? 48f : 32f;
-
-                Vector3[] pts = road.Points;
-                for (int i = 0; i < pts.Length - 1; i++)
-                {
-                    Vector3 a = pts[i];
-                    Vector3 b = pts[i + 1];
-                    int steps = Mathf.Max(1, Mathf.CeilToInt(Vector3.Distance(a, b) / (cellSize * 0.5f)));
-
-                    for (int s = 0; s <= steps; s++)
-                    {
-                        Vector3 p = Vector3.Lerp(a, b, s / (float)steps);
-                        MarkGridDisc(roadBlocked, cols, rows, minX, minZ, cellSize, p.x, p.z, clearRadius);
-                        MarkGridDisc(urbanCorridorNear, cols, rows, minX, minZ, cellSize, p.x, p.z, corridorOuterRadius);
-                    }
-                }
-            }
-
-            MarkGridDisc(roadBlocked, cols, rows, minX, minZ, cellSize, hiaceSpawnPoint.x, hiaceSpawnPoint.z, 18f);
-            for (int i = 0; i < stopSnaps.Length; i++)
-            {
-                if (stopSnaps[i].Found)
-                {
-                    MarkGridDisc(roadBlocked, cols, rows, minX, minZ, cellSize, stopSnaps[i].Point.x, stopSnaps[i].Point.z, 20f);
-                }
-            }
-
-            var warmChunk = new ChunkAccumulator();
-            var concreteChunk = new ChunkAccumulator();
-            int placedCount = 0;
-
-            for (int gx = 1; gx < cols - 1; gx++)
-            {
-                for (int gz = 1; gz < rows - 1; gz++)
-                {
-                    int idx = gz * cols + gx;
-                    if (roadBlocked[idx] || !urbanCorridorNear[idx]) continue;
-
-                    int hash = Mathf.Abs(gx * 73856093 ^ gz * 19349663);
-                    if (hash % 100 >= 42) continue; // ~42% urban fill ratio around arteries for clean mobile budget
-
-                    float cx = minX + (gx + 0.5f) * cellSize;
-                    float cz = minZ + (gz + 0.5f) * cellSize;
-                    float distFromMutamba = Mathf.Sqrt(cx * cx + cz * cz);
-
-                    bool isDowntownTower = distFromMutamba < 260f && (hash % 5 == 0);
-                    float widthX = 7.5f + (hash % 5);
-                    float widthZ = 7.5f + ((hash / 7) % 5);
-                    float height = isDowntownTower
-                        ? 18f + (hash % 18)
-                        : 5.5f + (hash % 10);
-
-                    Mesh box = CreateTranslatedBoxMesh(new Vector3(cx, GroundElevationY + height * 0.5f, cz), new Vector3(widthX, height, widthZ));
-                    bool useWarm = (hash % 2) == 0;
-                    ChunkAccumulator targetAcc = useWarm ? warmChunk : concreteChunk;
-                    Material mat = useWarm ? mats.BuildingWarm : mats.BuildingConcrete;
-
-                    AddMeshWithChunkFlush(
-                        targetAcc, box, blockoutRoot.transform,
-                        useWarm ? "Blockout_Warm" : "Blockout_Concrete",
-                        mat, withCollider: true, attachSurfaceTag: false, ref meshChunkCount);
-
-                    placedCount++;
-                }
-            }
-
-            FlushChunkAccumulator(warmChunk, blockoutRoot.transform, "Blockout_Warm", mats.BuildingWarm, true, false, ref meshChunkCount);
-            FlushChunkAccumulator(concreteChunk, blockoutRoot.transform, "Blockout_Concrete", mats.BuildingConcrete, true, false, ref meshChunkCount);
-            return placedCount;
+            return LuandaUrbanSceneryKitBuilder.BuildUrbanSceneryKit(
+                roads, mapBounds, hiaceSpawnPoint, stopSnaps, mats, ref meshChunkCount);
         }
 
-        private static void MarkGridDisc(
+        internal static void MarkGridDisc(
             bool[] grid,
             int cols,
             int rows,
@@ -1360,7 +1456,7 @@ namespace Quadradinho.Editor
             }
         }
 
-        private static Mesh CreateTranslatedBoxMesh(Vector3 center, Vector3 size)
+        internal static Mesh CreateTranslatedBoxMesh(Vector3 center, Vector3 size)
         {
             Vector3 hx = new Vector3(size.x * 0.5f, 0f, 0f);
             Vector3 hy = new Vector3(0f, size.y * 0.5f, 0f);
@@ -1680,14 +1776,27 @@ namespace Quadradinho.Editor
             return new MaterialsBundle
             {
                 Asphalt = LoadRequiredMaterial("Assets/_Project/Materials/Mat_Luanda_Asphalt.mat"),
-                Curb = LoadRequiredMaterial("Assets/_Project/Materials/Mat_Luanda_Curb.mat"),
+                Curb = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_Curb.mat", ParseHex("#B8B8B8"), 0f, 0.25f),
                 LaneLine = LoadRequiredMaterial("Assets/_Project/Materials/Mat_Luanda_LaneLine.mat"),
-                Ground = LoadRequiredMaterial("Assets/_Project/Materials/Mat_Luanda_Ground.mat"),
+                Ground = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_Ground.mat", ParseHex("#6E6A63"), 0f, 0.16f),
+                BayWater = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_BayWater.mat", ParseHex("#0F4C6C"), 0.02f, 0.52f),
+                Sidewalk = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_Sidewalk.mat", ParseHex("#A9A49A"), 0f, 0.18f),
+                PoleMetal = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_PoleMetal.mat", ParseHex("#343A40"), 0.55f, 0.45f),
+                LampGlow = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_LampGlow.mat", ParseHex("#FFE2A8"), 0f, 0.65f, emission: new Color(1.15f, 0.96f, 0.68f)),
+                TreeTrunk = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_TreeTrunk.mat", ParseHex("#5E4431"), 0f, 0.12f),
+                FoliageGreen = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_FoliageGreen.mat", ParseHex("#2F6D3B"), 0f, 0.15f),
+                FoliageGold = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_FoliageGold.mat", ParseHex("#C89B2B"), 0f, 0.15f),
+                LandmarkTerracotta = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_LandmarkRed.mat", ParseHex("#9E4735"), 0.04f, 0.24f),
                 CandongueiroBlue = LoadRequiredMaterial("Assets/_Project/Materials/Mat_Hiace_CandongueiroBlue.mat"),
                 BodyWhite = LoadRequiredMaterial("Assets/_Project/Materials/Mat_Hiace_BodyWhite.mat"),
                 BuildingWarm = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_BuildingWarm.mat", new Color(0.76f, 0.63f, 0.49f), 0f, 0.25f),
                 BuildingConcrete = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_BuildingConcrete.mat", new Color(0.56f, 0.59f, 0.63f), 0.05f, 0.35f)
             };
+        }
+
+        private static Color ParseHex(string hex)
+        {
+            return ColorUtility.TryParseHtmlString(hex, out Color c) ? c : Color.gray;
         }
 
         private static Material LoadRequiredMaterial(string assetPath)
@@ -1700,7 +1809,7 @@ namespace Quadradinho.Editor
             return mat;
         }
 
-        private static Material EnsureUrpMaterial(string path, Color baseColor, float metallic, float smoothness)
+        private static Material EnsureUrpMaterial(string path, Color baseColor, float metallic, float smoothness, Color? emission = null)
         {
             Shader urpLit = Shader.Find("Universal Render Pipeline/Lit");
             var mat = AssetDatabase.LoadAssetAtPath<Material>(path);
@@ -1712,6 +1821,11 @@ namespace Quadradinho.Editor
             if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", baseColor);
             if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", metallic);
             if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", smoothness);
+            if (emission.HasValue && mat.HasProperty("_EmissionColor"))
+            {
+                mat.EnableKeyword("_EMISSION");
+                mat.SetColor("_EmissionColor", emission.Value);
+            }
             EditorUtility.SetDirty(mat);
             return mat;
         }

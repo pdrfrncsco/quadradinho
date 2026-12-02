@@ -228,8 +228,8 @@ namespace Quadradinho.Editor
                 Taillight = CreateUrpMaterial("Assets/_Project/Materials/Mat_Hiace_Taillight.mat", new Color(0.75f, 0.09f, 0.09f), 0f, 0.7f, emission: new Color(0.9f, 0.1f, 0.1f)),
                 Asphalt = CreateUrpMaterial("Assets/_Project/Materials/Mat_Luanda_Asphalt.mat", new Color(0.17f, 0.19f, 0.22f), 0f, 0.22f),
                 LaneLine = CreateUrpMaterial("Assets/_Project/Materials/Mat_Luanda_LaneLine.mat", new Color(0.90f, 0.92f, 0.93f), 0f, 0.25f),
-                Curb = CreateUrpMaterial("Assets/_Project/Materials/Mat_Luanda_Curb.mat", new Color(0.75f, 0.44f, 0.16f), 0f, 0.20f),
-                Ground = CreateUrpMaterial("Assets/_Project/Materials/Mat_Luanda_Ground.mat", new Color(0.58f, 0.45f, 0.31f), 0f, 0.15f)
+                Curb = CreateUrpMaterial("Assets/_Project/Materials/Mat_Luanda_Curb.mat", new Color(0.722f, 0.722f, 0.722f), 0f, 0.25f),
+                Ground = CreateUrpMaterial("Assets/_Project/Materials/Mat_Luanda_Ground.mat", new Color(0.431f, 0.416f, 0.388f), 0f, 0.16f)
             };
         }
 

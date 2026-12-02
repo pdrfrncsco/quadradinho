@@ -89,5 +89,38 @@ namespace Quadradinho.Economy.Tests
             Assert.That(fullMass - emptyMass, Is.EqualTo(15f * 72f).Within(0.1f));
             Object.DestroyImmediate(spec);
         }
+
+        [Test]
+        public void StepConsumption_LowSpeedUnder5Kmh_AvoidsDivisionSpikeAndReportsIdleRate()
+        {
+            FuelStepResult crawl = FuelConsumptionCalculator.StepConsumption(
+                FuelType.Diesel,
+                11.5,
+                0.85,
+                0.65,
+                speedKmh: 0.4,
+                throttleInput01: 0.0,
+                engineRpmNormalized01: 0.15,
+                passengerFillRatio01: 0.5,
+                isAcRunning: false,
+                deltaTimeSeconds: 0.02);
+
+            Assert.That(crawl.InstantLitersPer100Km, Is.EqualTo(0.0));
+            Assert.That(crawl.InstantLitersPerHour, Is.InRange(0.8, 1.2));
+
+            FuelStepResult heavyAccel = FuelConsumptionCalculator.StepConsumption(
+                FuelType.Petrol,
+                14.5,
+                1.20,
+                0.70,
+                speedKmh: 6.0,
+                throttleInput01: 1.0,
+                engineRpmNormalized01: 1.0,
+                passengerFillRatio01: 1.0,
+                isAcRunning: true,
+                deltaTimeSeconds: 0.02);
+
+            Assert.That(heavyAccel.InstantLitersPer100Km, Is.InRange(0.0, 35.0));
+        }
     }
 }

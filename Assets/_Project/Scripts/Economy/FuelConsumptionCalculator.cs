@@ -12,17 +12,20 @@ namespace Quadradinho.Economy
         public readonly double LitersConsumed;
         public readonly double InstantLitersPer100Km;
         public readonly decimal CostDeltaKz;
+        public readonly double InstantLitersPerHour;
 
         public FuelStepResult(
             double distanceDeltaKm,
             double litersConsumed,
             double instantLitersPer100Km,
-            decimal costDeltaKz)
+            decimal costDeltaKz,
+            double instantLitersPerHour = 0.0)
         {
             DistanceDeltaKm = distanceDeltaKm;
             LitersConsumed = litersConsumed;
             InstantLitersPer100Km = instantLitersPer100Km;
             CostDeltaKz = costDeltaKz;
+            InstantLitersPerHour = instantLitersPerHour;
         }
     }
 
@@ -35,6 +38,8 @@ namespace Quadradinho.Economy
     {
         public const double NominalUrbanLoad = 0.45;
         public const double NominalPassengerRatio = 0.5;
+        public const double MinSpeedForLitersPer100Km = 5.0;
+        public const double MaxInstantLitersPer100Km = 35.0;
 
         public static FuelStepResult StepConsumption(
             FuelType fuelType,
@@ -81,14 +86,15 @@ namespace Quadradinho.Economy
             }
 
             double totalLiters = idleLiters + acLiters + distanceLiters;
-            double instantL100Km = distanceDeltaKm > 1e-6
-                ? (totalLiters / distanceDeltaKm) * 100.0
+            double instantLitersPerHour = totalLiters / deltaHours;
+            double instantL100Km = (clampedSpeed >= MinSpeedForLitersPer100Km && distanceDeltaKm > 1e-6)
+                ? Math.Max(0.0, Math.Min(MaxInstantLitersPer100Km, (totalLiters / distanceDeltaKm) * 100.0))
                 : 0.0;
 
             decimal pricePerLiter = LuandaEconomyConstants.GetFuelPricePerLiterKz(fuelType);
             decimal costDeltaKz = (decimal)totalLiters * pricePerLiter;
 
-            return new FuelStepResult(distanceDeltaKm, totalLiters, instantL100Km, costDeltaKz);
+            return new FuelStepResult(distanceDeltaKm, totalLiters, instantL100Km, costDeltaKz, instantLitersPerHour);
         }
 
         public static double ComputeNominalLitersForDistance(double baseUrbanLitersPer100Km, double distanceKm)

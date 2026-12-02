@@ -299,7 +299,18 @@ namespace Quadradinho.UI
                 _fuelBarFill.EnableInClassList(LowFuelClass, ratio01 <= 0.2f);
             }
 
-            if (_instantRateLabel != null) _instantRateLabel.text = $"{instantLitersPer100Km:0.0} L/100";
+            if (_instantRateLabel != null)
+            {
+                if (speedKmh < 5f && instantLitersPer100Km <= 0.01f)
+                {
+                    double idleLh = isPetrol ? 1.2 : 0.9;
+                    _instantRateLabel.text = $"{idleLh:0.0} L/h";
+                }
+                else
+                {
+                    _instantRateLabel.text = $"{Mathf.Clamp(instantLitersPer100Km, 0f, 35f):0.0} L/100";
+                }
+            }
             if (_avgRateLabel != null) _avgRateLabel.text = $"{averageLitersPer100Km:0.0} L/100";
             if (_distanceLabel != null) _distanceLabel.text = $"{distanceKm:0.00} km";
             if (_tripCostLabel != null) _tripCostLabel.text = $"GASTO VIAGEM: {tripCostKz:N0} Kz";
@@ -612,7 +623,22 @@ namespace Quadradinho.UI
                 ? fuelSystem.AverageLitersPer100Km
                 : spec.urbanConsumptionLitersPer100Km;
 
-            if (_instantRateLabel != null) _instantRateLabel.text = $"{fuelSystem.InstantLitersPer100Km:0.0} L/100";
+            float liveSpeedKmh = vehicleController != null ? vehicleController.SpeedKmh : (float)fuelSystem.CurrentSpeedKmh;
+            if (_instantRateLabel != null)
+            {
+                if (liveSpeedKmh < 5f)
+                {
+                    double idleRate = fuelSystem.InstantLitersPerHour > 0.0
+                        ? fuelSystem.InstantLitersPerHour
+                        : fuelSystem.EffectiveIdleLitersPerHour;
+                    _instantRateLabel.text = $"{idleRate:0.0} L/h";
+                }
+                else
+                {
+                    float clampedInstant = Mathf.Clamp((float)fuelSystem.InstantLitersPer100Km, 0f, 35f);
+                    _instantRateLabel.text = $"{clampedInstant:0.0} L/100";
+                }
+            }
             if (_avgRateLabel != null) _avgRateLabel.text = $"{displayAvg:0.0} L/100";
             if (_distanceLabel != null) _distanceLabel.text = $"{fuelSystem.DistanceTraveledKm:0.00} km";
             if (_tripCostLabel != null) _tripCostLabel.text = $"GASTO VIAGEM: {fuelSystem.TotalFuelCostKz:N0} Kz";
