@@ -137,7 +137,8 @@ namespace Quadradinho.Editor
         public static BoundariesBuildReport BuildCircuitBoundariesAndGhostRoads(
             List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
             Bounds roadBounds,
-            LuandaGeoJsonRoadImporter.MaterialsBundle mats)
+            LuandaGeoJsonRoadImporter.MaterialsBundle mats,
+            LuandaCoastlineAndHorizonBuilder.TerrainHeightContext terrainCtx = null)
         {
             BarrierAssetsBundle assets = EnsureBarrierPrefabAndAssets(mats);
             List<ExitTipCandidate> candidates = DiscoverPerimeterExits(roads, roadBounds);
@@ -174,7 +175,7 @@ namespace Quadradinho.Editor
                 }
             }
 
-            List<GhostRoadSegment> ghostSegments = BuildGhostRoads(candidates, mats, out int ghostDrawCalls);
+            List<GhostRoadSegment> ghostSegments = BuildGhostRoads(candidates, mats, terrainCtx, out int ghostDrawCalls);
 
             return new BoundariesBuildReport(
                 gatePlans.Count,
@@ -560,7 +561,7 @@ namespace Quadradinho.Editor
                 {
                     GateName = candidateName,
                     Corridor = a.Corridor,
-                    CenterPos = new Vector3(centerPos.x, Mathf.Max(0f, centerPos.y), centerPos.z),
+                    CenterPos = centerPos,
                     Forward = forward,
                     SpanWidth = spanWidth,
                     TriggerLeadMeters = triggerLead,
@@ -672,7 +673,8 @@ namespace Quadradinho.Editor
                     var wingGo = new GameObject(side < 0 ? "Wing_Left" : "Wing_Right");
                     wingGo.transform.SetParent(instance.transform, false);
                     wingGo.transform.localPosition = new Vector3(side * wingOffset, 0f, 0f);
-                    wingGo.isStatic = true;
+                    // Non-static so GPU Resident Drawer (URP_High) instances prefab wings instead of mixing 4km static batches
+                    wingGo.isStatic = false;
 
                     AddVisualSubMesh(wingGo.transform, "Wing_NewJersey", assets.NewJerseyConcreteMesh, assets.ConcreteMat);
                     AddVisualSubMesh(wingGo.transform, "Wing_NewJersey_Stripes", assets.NewJerseyWarningMesh, assets.RedWarningMat);
@@ -685,6 +687,7 @@ namespace Quadradinho.Editor
         private static List<GhostRoadSegment> BuildGhostRoads(
             List<ExitTipCandidate> candidates,
             LuandaGeoJsonRoadImporter.MaterialsBundle mats,
+            LuandaCoastlineAndHorizonBuilder.TerrainHeightContext terrainCtx,
             out int drawCallsUsed)
         {
             var segments = new List<GhostRoadSegment>(candidates.Count);
@@ -733,9 +736,22 @@ namespace Quadradinho.Editor
                 }
 
                 Vector3 start = exit.TipPos;
-                Vector3 end = start + exit.OutwardDir * safeLen;
-                Vector3 mid = Vector3.Lerp(start, end, 0.5f);
-                Vector3[] ghostPts = { start, mid, end };
+                Vector3 endXZ = start + exit.OutwardDir * safeLen;
+                const int ghostSubdivs = 6;
+                var ghostPts = new Vector3[ghostSubdivs + 1];
+                ghostPts[0] = start;
+                for (int s = 1; s <= ghostSubdivs; s++)
+                {
+                    float t = s / (float)ghostSubdivs;
+                    Vector3 p = Vector3.Lerp(start, endXZ, t);
+                    if (terrainCtx != null)
+                    {
+                        float vistaY = LuandaCoastlineAndHorizonBuilder.EvaluateVistaWorldY(terrainCtx, p.x, p.z) + 0.04f;
+                        p.y = Mathf.Lerp(start.y, vistaY, Mathf.SmoothStep(0f, 1f, t));
+                    }
+                    ghostPts[s] = p;
+                }
+                Vector3 end = ghostPts[ghostSubdivs];
 
                 segments.Add(new GhostRoadSegment(start, end, exit.Road.WidthMeters));
 
@@ -839,20 +855,15 @@ namespace Quadradinho.Editor
 
             var root = new GameObject("LuandaRoadblockBarrier");
 
+            // Barriers stay non-static so GPU Resident Drawer instances the repeated prefab gates without polluting Static Batching / GPU Occlusion Culling.
             var njGo = AddVisualSubMesh(root.transform, "NewJersey_Concrete", njConcrete, mats.Curb);
-            njGo.isStatic = true;
             var njWarnGo = AddVisualSubMesh(root.transform, "NewJersey_WarningStripes", njStripes, mats.LandmarkTerracotta);
-            njWarnGo.isStatic = true;
 
             var conesOrgGo = AddVisualSubMesh(root.transform, "TrafficCones_Orange", conesOrange, orangeMat);
-            conesOrgGo.isStatic = true;
             var conesWhiteGo = AddVisualSubMesh(root.transform, "TrafficCones_ReflectiveBands", conesWhite, mats.BodyWhite);
-            conesWhiteGo.isStatic = true;
 
             var postsGo = AddVisualSubMesh(root.transform, "RoadworkSign_Posts", signPosts, mats.PoleMetal);
-            postsGo.isStatic = true;
             var faceGo = AddVisualSubMesh(root.transform, "RoadworkSign_Board", signFace, signMat);
-            faceGo.isStatic = true;
 
             // Invisible rigid blocking collider right behind the concrete New Jersey row
             var blockingGo = new GameObject("BlockingCollider");
@@ -893,7 +904,7 @@ namespace Quadradinho.Editor
         {
             var go = new GameObject(name);
             go.transform.SetParent(parent, false);
-            go.isStatic = true;
+            go.isStatic = false;
             go.AddComponent<MeshFilter>().sharedMesh = mesh;
             go.AddComponent<MeshRenderer>().sharedMaterial = mat;
             return go;

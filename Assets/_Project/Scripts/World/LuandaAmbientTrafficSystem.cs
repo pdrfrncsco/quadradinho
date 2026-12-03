@@ -249,7 +249,7 @@ namespace Quadradinho.World
                 v.Position = worldPos;
                 v.Forward = worldFwd;
 
-                v.Root.transform.SetPositionAndRotation(worldPos, Quaternion.LookRotation(worldFwd, Vector3.up));
+                v.Root.transform.SetPositionAndRotation(worldPos, ComputeSlopeAlignedRotation(worldFwd));
 
                 if (v.Collider != null)
                 {
@@ -555,7 +555,7 @@ namespace Quadradinho.World
 
                 var root = new GameObject(label);
                 root.transform.SetParent(trafficRoot.transform, false);
-                root.transform.SetPositionAndRotation(initPos, Quaternion.LookRotation(initFwd, Vector3.up));
+                root.transform.SetPositionAndRotation(initPos, ComputeSlopeAlignedRotation(initFwd));
 
                 var rb = root.AddComponent<Rigidbody>();
                 rb.isKinematic = true;
@@ -607,12 +607,24 @@ namespace Quadradinho.World
 
             Vector3 center = Vector3.Lerp(pts[seg], pts[seg + 1], t);
             Vector3 tangent = pts[seg + 1] - pts[seg];
-            tangent.y = 0f;
             forward = tangent.sqrMagnitude > 0.0001f ? tangent.normalized : Vector3.forward;
 
-            Vector3 right = Vector3.Cross(Vector3.up, forward).normalized;
+            Vector3 flatFwd = new Vector3(forward.x, 0f, forward.z);
+            Vector3 right = flatFwd.sqrMagnitude > 0.0001f
+                ? Vector3.Cross(Vector3.up, flatFwd.normalized).normalized
+                : Vector3.right;
             worldPos = center + right * chain.LaneOffset;
             worldPos.y = center.y + 0.01f;
+        }
+
+        private static Quaternion ComputeSlopeAlignedRotation(Vector3 forward)
+        {
+            Vector3 fwd = forward.sqrMagnitude > 0.0001f ? forward.normalized : Vector3.forward;
+            Vector3 right = Vector3.Cross(Vector3.up, fwd);
+            Vector3 up = right.sqrMagnitude > 0.0001f
+                ? Vector3.Cross(fwd, right.normalized).normalized
+                : Vector3.up;
+            return Quaternion.LookRotation(fwd, up);
         }
 
         private void BuildSharedProceduralMeshes()

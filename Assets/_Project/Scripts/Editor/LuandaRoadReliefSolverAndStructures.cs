@@ -1,0 +1,1661 @@
+using System;
+using System.Collections.Generic;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace Quadradinho.Editor
+{
+    /// <summary>
+    /// Handles Step A vertical geometry & topological sanitization for Luanda's road network:
+    /// 1. Sanitizes fragmented OSM micro-segments (< 25m bridge/tunnel chains) & unsafe tunnels (< 40m
+    ///    approach ramps) back to level ground streets so zero blocked 1.8m bridges or craters spawn.
+    /// 2. Unifies Shared Junction Nodes keyed by <c>(round(X*2), round(Z*2), layer)</c> onto one consensual Y
+    ///    with <= 8% max gradient smoothing (zero physical junction steps in MeshCollider).
+    /// 3. Enforces >= 6.0m vertical clearance & >= 35m (<= 8%) ramps for genuine viaducts (>= 25m) and extrudes
+    ///    seamless mitered concrete decks, outer parapets, piers, and tunnel structures.
+    /// </summary>
+    internal static class LuandaRoadReliefSolverAndStructures
+    {
+        public const float DefaultMaxRoadGrade = 0.08f;
+
+        private const float MinStructureChainLengthMeters = 25.0f;
+        private const float MinViaductClearanceMeters = 6.0f;
+        private const float MinViaductRampLengthMeters = 35.0f;
+        private const float MinTunnelBothSidesRampMeters = 40.0f;
+        private const float TunnelDepthMeters = 4.2f;
+
+        private const float NormalSegmentMaxLengthMeters = 10.0f;
+        private const float StructureSegmentMaxLengthMeters = 4.5f;
+
+        private const float ViaductDeckThicknessMeters = 0.72f;
+        private const float GuardrailHeightMeters = 0.86f;
+        private const float GuardrailWidthMeters = 0.34f;
+        private const float PillarSpacingMeters = 20.0f;
+        private const float TunnelWallWidthMeters = 0.42f;
+        private const float TunnelRoofThicknessMeters = 0.45f;
+
+        private readonly struct GraphEdge
+        {
+            public readonly int ToVertex;
+            public readonly float Length2D;
+            public readonly bool IsBridge;
+            public readonly bool IsTunnel;
+
+            public GraphEdge(int toVertex, float length2D, bool isBridge, bool isTunnel)
+            {
+                ToVertex = toVertex;
+                Length2D = length2D;
+                IsBridge = isBridge;
+                IsTunnel = isTunnel;
+            }
+        }
+
+        internal readonly struct SpatialNodeKey2D : IEquatable<SpatialNodeKey2D>
+        {
+            public readonly int X;
+            public readonly int Z;
+
+            public SpatialNodeKey2D(Vector3 p)
+            {
+                X = Mathf.RoundToInt(p.x * 2f);
+                Z = Mathf.RoundToInt(p.z * 2f);
+            }
+
+            public bool Equals(SpatialNodeKey2D other) => X == other.X && Z == other.Z;
+            public override bool Equals(object obj) => obj is SpatialNodeKey2D other && Equals(other);
+            public override int GetHashCode() => (X * 397) ^ Z;
+        }
+
+        internal readonly struct GraphNodeKey : IEquatable<GraphNodeKey>
+        {
+            public readonly int X;
+            public readonly int Z;
+            public readonly int Layer;
+
+            public GraphNodeKey(Vector3 p, int layer)
+            {
+                X = Mathf.RoundToInt(p.x * 2f);
+                Z = Mathf.RoundToInt(p.z * 2f);
+                Layer = layer;
+            }
+
+            public bool Equals(GraphNodeKey other) => X == other.X && Z == other.Z && Layer == other.Layer;
+            public override bool Equals(object obj) => obj is GraphNodeKey other && Equals(other);
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    int h = (X * 397) ^ Z;
+                    return (h * 397) ^ Layer;
+                }
+            }
+        }
+
+        public readonly struct SanitizationSummary
+        {
+            public readonly int RealViaductsKept;
+            public readonly int RealTunnelsKept;
+            public readonly int MicroBridgesLeveled;
+            public readonly int MicroTunnelsLeveled;
+            public readonly int UnsafeTunnelsLeveled;
+
+            public int TotalLeveledToSurface => MicroBridgesLeveled + MicroTunnelsLeveled + UnsafeTunnelsLeveled;
+
+            public SanitizationSummary(
+                int realViaductsKept,
+                int realTunnelsKept,
+                int microBridgesLeveled,
+                int microTunnelsLeveled,
+                int unsafeTunnelsLeveled)
+            {
+                RealViaductsKept = realViaductsKept;
+                RealTunnelsKept = realTunnelsKept;
+                MicroBridgesLeveled = microBridgesLeveled;
+                MicroTunnelsLeveled = microTunnelsLeveled;
+                UnsafeTunnelsLeveled = unsafeTunnelsLeveled;
+            }
+        }
+
+        public readonly struct StructuresBuildReport
+        {
+            public readonly int ViaductCount;
+            public readonly int TunnelCount;
+            public readonly int PillarCount;
+            public readonly int DrawCallsAdded;
+
+            public StructuresBuildReport(int viaductCount, int tunnelCount, int pillarCount, int drawCallsAdded)
+            {
+                ViaductCount = viaductCount;
+                TunnelCount = tunnelCount;
+                PillarCount = pillarCount;
+                DrawCallsAdded = drawCallsAdded;
+            }
+        }
+
+        public static SanitizationSummary SolveRoadElevations(
+            List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
+            LuandaCoastlineAndHorizonBuilder.TerrainHeightContext terrainCtx,
+            float maxRoadGrade)
+        {
+            if (roads == null || roads.Count == 0 || terrainCtx == null)
+            {
+                return default;
+            }
+
+            float clampedGrade = Mathf.Clamp(maxRoadGrade, 0.03f, 0.25f);
+
+            // 1. Subdivide polylines prior to sanitization & chain measurements
+            for (int r = 0; r < roads.Count; r++)
+            {
+                var road = roads[r];
+                bool isSpecial = road.IsBridge || road.IsTunnel || road.Layer != 0;
+                float maxStep = isSpecial ? StructureSegmentMaxLengthMeters : NormalSegmentMaxLengthMeters;
+                road.Points = SubdividePolyline(road.Points, maxStep);
+            }
+
+            // 2. Sanitize fragmented OSM micro-segments (< 25m) & tunnels lacking 40m ramps on both sides
+            SanitizationSummary summary = SanitizeStructures(roads);
+
+            // 3. Build Shared Junction Node graph keyed by (round(X*2), round(Z*2), layer)
+            var sharedKeyToVertex = new Dictionary<GraphNodeKey, int>(4096);
+            var vertPosXZ = new List<Vector2>(16384);
+            var vertAdj = new List<List<GraphEdge>>(16384);
+            var roadVertexIndices = new int[roads.Count][];
+
+            int GetOrAddVertex(Vector3 pt, int layer)
+            {
+                var key = new GraphNodeKey(pt, layer);
+                if (sharedKeyToVertex.TryGetValue(key, out int existing))
+                {
+                    return existing;
+                }
+                int idx = vertPosXZ.Count;
+                sharedKeyToVertex[key] = idx;
+                vertPosXZ.Add(new Vector2(pt.x, pt.z));
+                vertAdj.Add(new List<GraphEdge>(4));
+                return idx;
+            }
+
+            var edgesU = new List<int>(16384);
+            var edgesV = new List<int>(16384);
+            var edgesLen = new List<float>(16384);
+
+            for (int r = 0; r < roads.Count; r++)
+            {
+                var road = roads[r];
+                bool isBr = road.IsBridge || road.Layer > 0;
+                bool isTn = road.IsTunnel || road.Layer < 0;
+                int layer = ResolveEffectiveLayer(road);
+                int count = road.Points.Length;
+                var indices = new int[count];
+
+                for (int i = 0; i < count; i++)
+                {
+                    indices[i] = GetOrAddVertex(road.Points[i], layer);
+                }
+                roadVertexIndices[r] = indices;
+
+                for (int i = 0; i < count - 1; i++)
+                {
+                    int u = indices[i];
+                    int v = indices[i + 1];
+                    if (u == v) continue;
+
+                    float d = Vector2.Distance(vertPosXZ[u], vertPosXZ[v]);
+                    if (d < 0.01f) continue;
+
+                    vertAdj[u].Add(new GraphEdge(v, d, isBr, isTn));
+                    vertAdj[v].Add(new GraphEdge(u, d, isBr, isTn));
+                    edgesU.Add(u);
+                    edgesV.Add(v);
+                    edgesLen.Add(d);
+                }
+            }
+
+            int vCount = vertPosXZ.Count;
+            var rawGroundY = new float[vCount];
+            var solvedGroundY = new float[vCount];
+            for (int v = 0; v < vCount; v++)
+            {
+                float gy = terrainCtx.SampleWorldY(vertPosXZ[v].x, vertPosXZ[v].y);
+                rawGroundY[v] = gy;
+                solvedGroundY[v] = gy;
+            }
+
+            // 4. Multi-pass graph smoothing + strict 8% grade clamp across all road edges
+            var nextY = new float[vCount];
+            const int totalPasses = 32;
+            for (int pass = 0; pass < totalPasses; pass++)
+            {
+                bool enableSmoothing = pass < 16;
+                if (enableSmoothing)
+                {
+                    for (int v = 0; v < vCount; v++)
+                    {
+                        List<GraphEdge> neighbors = vertAdj[v];
+                        if (neighbors.Count == 0)
+                        {
+                            nextY[v] = solvedGroundY[v];
+                            continue;
+                        }
+
+                        float weightedSum = 0f;
+                        float weightSum = 0f;
+                        for (int k = 0; k < neighbors.Count; k++)
+                        {
+                            float w = 1f / Mathf.Max(1.0f, neighbors[k].Length2D);
+                            weightedSum += solvedGroundY[neighbors[k].ToVertex] * w;
+                            weightSum += w;
+                        }
+
+                        float neighborAvg = weightedSum / weightSum;
+                        float target = Mathf.Lerp(neighborAvg, rawGroundY[v], 0.25f);
+                        nextY[v] = Mathf.Lerp(solvedGroundY[v], target, 0.45f);
+                    }
+
+                    for (int v = 0; v < vCount; v++)
+                    {
+                        solvedGroundY[v] = nextY[v];
+                    }
+                }
+
+                bool reverse = (pass % 2) == 1;
+                int eCount = edgesU.Count;
+                for (int idx = 0; idx < eCount; idx++)
+                {
+                    int e = reverse ? (eCount - 1 - idx) : idx;
+                    int u = edgesU[e];
+                    int v = edgesV[e];
+                    float maxDy = clampedGrade * edgesLen[e];
+                    float dy = solvedGroundY[v] - solvedGroundY[u];
+
+                    if (Mathf.Abs(dy) > maxDy)
+                    {
+                        float excess = (Mathf.Abs(dy) - maxDy) * 0.5f;
+                        float sign = dy >= 0f ? 1f : -1f;
+                        solvedGroundY[u] += sign * excess;
+                        solvedGroundY[v] -= sign * excess;
+                    }
+                }
+
+                if (pass >= 16 && pass < 24)
+                {
+                    for (int v = 0; v < vCount; v++)
+                    {
+                        solvedGroundY[v] = Mathf.Lerp(solvedGroundY[v], rawGroundY[v], 0.04f);
+                    }
+                }
+            }
+
+            // 5. Compute eased offsets ONLY for validated real viaducts (>=25m, >=6m clearance, >=35m/8% ramps)
+            //    and validated real tunnels (>=25m, >=40m approaches both sides).
+            ComputeValidatedStructureOffsets(
+                roads, roadVertexIndices, vertAdj, vCount, solvedGroundY, clampedGrade,
+                out float[] bridgeOffsetAtVertex, out float[] tunnelOffsetAtVertex);
+
+            // 6. Write consensual shared node height onto every point (zero physical hierarchy steps at junctions)
+            var consensualYByKey = new Dictionary<GraphNodeKey, (float sumY, int count)>(vCount);
+            for (int r = 0; r < roads.Count; r++)
+            {
+                var road = roads[r];
+                int layer = ResolveEffectiveLayer(road);
+                int[] indices = roadVertexIndices[r];
+                int count = road.Points.Length;
+                bool isBr = road.IsBridge || road.Layer > 0;
+                bool isTn = road.IsTunnel || road.Layer < 0;
+
+                road.SurfaceGroundYs = new float[count];
+                road.StructureOffsets = new float[count];
+
+                for (int i = 0; i < count; i++)
+                {
+                    int v = indices[i];
+                    float ground = solvedGroundY[v];
+                    road.SurfaceGroundYs[i] = ground;
+
+                    float bOff = bridgeOffsetAtVertex[v];
+                    float tOff = tunnelOffsetAtVertex[v];
+                    float structOffset = isBr ? bOff : (isTn ? tOff : (bOff + tOff));
+                    road.StructureOffsets[i] = structOffset;
+
+                    float exactY = ground + structOffset;
+                    road.Points[i].y = exactY;
+
+                    var key = new GraphNodeKey(road.Points[i], layer);
+                    if (consensualYByKey.TryGetValue(key, out var entry))
+                    {
+                        consensualYByKey[key] = (entry.sumY + exactY, entry.count + 1);
+                    }
+                    else
+                    {
+                        consensualYByKey[key] = (exactY, 1);
+                    }
+                }
+            }
+
+            // Second unification sweep enforcing exact consensual Y across all roads touching each (round(X*2), round(Z*2), layer) node
+            for (int r = 0; r < roads.Count; r++)
+            {
+                var road = roads[r];
+                int layer = ResolveEffectiveLayer(road);
+                for (int i = 0; i < road.Points.Length; i++)
+                {
+                    var key = new GraphNodeKey(road.Points[i], layer);
+                    if (consensualYByKey.TryGetValue(key, out var entry) && entry.count > 1)
+                    {
+                        road.Points[i].y = entry.sumY / entry.count;
+                    }
+                }
+            }
+
+            return summary;
+        }
+
+        private static int ResolveEffectiveLayer(LuandaGeoJsonRoadImporter.RoadFeatureData road)
+        {
+            if (road.IsBridge || road.Layer > 0) return Mathf.Max(1, road.Layer);
+            if (road.IsTunnel || road.Layer < 0) return Mathf.Min(-1, road.Layer);
+            return 0;
+        }
+
+        private static SanitizationSummary SanitizeStructures(List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads)
+        {
+            int microBridgesLeveled = 0;
+            int microTunnelsLeveled = 0;
+            int unsafeTunnelsLeveled = 0;
+
+            // A. Group connected bridge features & discard chains shorter than 25m
+            SanitizeStructureChainsByLength(roads, forBridges: true, out int keptBridges, out microBridgesLeveled);
+
+            // B. Group connected tunnel features & discard chains shorter than 25m
+            SanitizeStructureChainsByLength(roads, forBridges: false, out int keptTunnels, out microTunnelsLeveled);
+
+            // C. For any remaining tunnel chain >= 25m, verify 40m unobstructed approach ramp on BOTH ends;
+            //    if either side lacks 40m clearance, level tunnel smoothly to surface (no deep Terrain craters).
+            if (keptTunnels > 0)
+            {
+                BuildGroundApproachGraph(roads, out var approachAdj, out var approachKeys);
+                var visitedTunnel = new bool[roads.Count];
+
+                for (int r = 0; r < roads.Count; r++)
+                {
+                    if (visitedTunnel[r]) continue;
+                    var seed = roads[r];
+                    if (!seed.IsTunnel && seed.Layer >= 0) continue;
+
+                    List<int> chain = CollectConnectedStructureChain(roads, r, forBridges: false, visitedTunnel);
+                    if (!VerifyTunnelChainHas40mApproachesOnBothSides(roads, chain, approachAdj, approachKeys))
+                    {
+                        for (int k = 0; k < chain.Count; k++)
+                        {
+                            var tr = roads[chain[k]];
+                            tr.IsTunnel = false;
+                            tr.Layer = 0;
+                            tr.BridgeKind = LuandaGeoJsonRoadImporter.BridgeCrossingKind.None;
+                            unsafeTunnelsLeveled++;
+                        }
+                        keptTunnels -= chain.Count;
+                    }
+                }
+            }
+
+            // D. Mark kept real bridges >= 25m as ElevatedViaduct
+            int finalViaducts = 0;
+            int finalTunnels = 0;
+            for (int r = 0; r < roads.Count; r++)
+            {
+                var road = roads[r];
+                if (road.IsBridge || road.Layer > 0)
+                {
+                    road.BridgeKind = LuandaGeoJsonRoadImporter.BridgeCrossingKind.ElevatedViaduct;
+                    finalViaducts++;
+                }
+                else
+                {
+                    road.BridgeKind = LuandaGeoJsonRoadImporter.BridgeCrossingKind.None;
+                }
+
+                if (road.IsTunnel || road.Layer < 0)
+                {
+                    finalTunnels++;
+                }
+            }
+
+            return new SanitizationSummary(
+                finalViaducts,
+                finalTunnels,
+                microBridgesLeveled,
+                microTunnelsLeveled,
+                unsafeTunnelsLeveled);
+        }
+
+        private static void SanitizeStructureChainsByLength(
+            List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
+            bool forBridges,
+            out int keptCount,
+            out int leveledCount)
+        {
+            keptCount = 0;
+            leveledCount = 0;
+            var visited = new bool[roads.Count];
+
+            for (int r = 0; r < roads.Count; r++)
+            {
+                if (visited[r]) continue;
+                var seed = roads[r];
+                bool matches = forBridges ? (seed.IsBridge || seed.Layer > 0) : (seed.IsTunnel || seed.Layer < 0);
+                if (!matches) continue;
+
+                List<int> chain = CollectConnectedStructureChain(roads, r, forBridges, visited);
+                float totalLen = 0f;
+                for (int k = 0; k < chain.Count; k++)
+                {
+                    totalLen += ComputePolylineLength2D(roads[chain[k]].Points);
+                }
+
+                if (totalLen < MinStructureChainLengthMeters)
+                {
+                    for (int k = 0; k < chain.Count; k++)
+                    {
+                        var item = roads[chain[k]];
+                        if (forBridges) item.IsBridge = false;
+                        else item.IsTunnel = false;
+                        item.Layer = 0;
+                        item.BridgeKind = LuandaGeoJsonRoadImporter.BridgeCrossingKind.None;
+                        leveledCount++;
+                    }
+                }
+                else
+                {
+                    keptCount += chain.Count;
+                }
+            }
+        }
+
+        private static List<int> CollectConnectedStructureChain(
+            List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
+            int seedIdx,
+            bool forBridges,
+            bool[] visited)
+        {
+            var chain = new List<int>();
+            var keyToRoads = new Dictionary<SpatialNodeKey2D, List<int>>(64);
+
+            for (int r = 0; r < roads.Count; r++)
+            {
+                var road = roads[r];
+                bool matches = forBridges ? (road.IsBridge || road.Layer > 0) : (road.IsTunnel || road.Layer < 0);
+                if (!matches || road.Points == null || road.Points.Length < 2) continue;
+
+                AddKeyRoad(new SpatialNodeKey2D(road.Points[0]), r);
+                AddKeyRoad(new SpatialNodeKey2D(road.Points[road.Points.Length - 1]), r);
+            }
+
+            void AddKeyRoad(SpatialNodeKey2D key, int rIdx)
+            {
+                if (!keyToRoads.TryGetValue(key, out var list))
+                {
+                    list = new List<int>(4);
+                    keyToRoads[key] = list;
+                }
+                list.Add(rIdx);
+            }
+
+            var queue = new Queue<int>();
+            queue.Enqueue(seedIdx);
+            visited[seedIdx] = true;
+
+            while (queue.Count > 0)
+            {
+                int cur = queue.Dequeue();
+                chain.Add(cur);
+                Vector3[] pts = roads[cur].Points;
+                if (pts == null || pts.Length < 2) continue;
+
+                EnqueueNeighbors(new SpatialNodeKey2D(pts[0]));
+                EnqueueNeighbors(new SpatialNodeKey2D(pts[pts.Length - 1]));
+            }
+
+            void EnqueueNeighbors(SpatialNodeKey2D key)
+            {
+                if (!keyToRoads.TryGetValue(key, out var neighbors)) return;
+                for (int i = 0; i < neighbors.Count; i++)
+                {
+                    int nxt = neighbors[i];
+                    if (!visited[nxt])
+                    {
+                        visited[nxt] = true;
+                        queue.Enqueue(nxt);
+                    }
+                }
+            }
+
+            return chain;
+        }
+
+        private static void BuildGroundApproachGraph(
+            List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
+            out List<List<(int next, float len)>> adj,
+            out Dictionary<SpatialNodeKey2D, int> keyToIdx)
+        {
+            var localAdj = new List<List<(int, float)>>(4096);
+            var localKeys = new Dictionary<SpatialNodeKey2D, int>(4096);
+            adj = localAdj;
+            keyToIdx = localKeys;
+
+            int GetNode(Vector3 pt)
+            {
+                var k = new SpatialNodeKey2D(pt);
+                if (localKeys.TryGetValue(k, out int existing)) return existing;
+                int id = localAdj.Count;
+                localKeys[k] = id;
+                localAdj.Add(new List<(int, float)>(4));
+                return id;
+            }
+
+            for (int r = 0; r < roads.Count; r++)
+            {
+                var road = roads[r];
+                if (road.IsTunnel || road.Layer < 0 || road.IsBridge || road.Layer > 0) continue;
+                Vector3[] pts = road.Points;
+                for (int i = 0; i < pts.Length - 1; i++)
+                {
+                    int u = GetNode(pts[i]);
+                    int v = GetNode(pts[i + 1]);
+                    if (u == v) continue;
+                    float len = Vector2.Distance(new Vector2(pts[i].x, pts[i].z), new Vector2(pts[i + 1].x, pts[i + 1].z));
+                    adj[u].Add((v, len));
+                    adj[v].Add((u, len));
+                }
+            }
+        }
+
+        private static bool VerifyTunnelChainHas40mApproachesOnBothSides(
+            List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
+            List<int> chain,
+            List<List<(int next, float len)>> approachAdj,
+            Dictionary<SpatialNodeKey2D, int> keyToIdx)
+        {
+            // Find chain perimeter endpoints (degree == 1 inside tunnel chain)
+            var counts = new Dictionary<SpatialNodeKey2D, int>(8);
+            for (int k = 0; k < chain.Count; k++)
+            {
+                Vector3[] pts = roads[chain[k]].Points;
+                Increment(new SpatialNodeKey2D(pts[0]));
+                Increment(new SpatialNodeKey2D(pts[pts.Length - 1]));
+            }
+
+            void Increment(SpatialNodeKey2D key) => counts[key] = counts.TryGetValue(key, out int c) ? (c + 1) : 1;
+
+            int verifiedPortals = 0;
+            foreach (var kv in counts)
+            {
+                if (kv.Value != 1) continue;
+                if (!keyToIdx.TryGetValue(kv.Key, out int startIdx)) return false;
+
+                float maxReach = MeasureLongestSimplePath(approachAdj, startIdx, MinTunnelBothSidesRampMeters + 2f);
+                if (maxReach < MinTunnelBothSidesRampMeters)
+                {
+                    return false;
+                }
+                verifiedPortals++;
+            }
+
+            return verifiedPortals >= 2;
+        }
+
+        private static float MeasureLongestSimplePath(
+            List<List<(int next, float len)>> adj,
+            int startNode,
+            float targetCap)
+        {
+            var dist = new Dictionary<int, float>(64) { [startNode] = 0f };
+            var queue = new Queue<int>();
+            queue.Enqueue(startNode);
+            float maxD = 0f;
+
+            while (queue.Count > 0)
+            {
+                int u = queue.Dequeue();
+                float du = dist[u];
+                if (du >= targetCap) return du;
+                if (du > maxD) maxD = du;
+
+                var list = adj[u];
+                for (int i = 0; i < list.Count; i++)
+                {
+                    int nxt = list[i].next;
+                    float nd = du + list[i].len;
+                    if (!dist.TryGetValue(nxt, out float old) && nd <= targetCap + 10f)
+                    {
+                        dist[nxt] = nd;
+                        queue.Enqueue(nxt);
+                    }
+                }
+            }
+
+            return maxD;
+        }
+
+        private static float ComputePolylineLength2D(Vector3[] pts)
+        {
+            if (pts == null || pts.Length < 2) return 0f;
+            float sum = 0f;
+            for (int i = 0; i < pts.Length - 1; i++)
+            {
+                sum += Vector2.Distance(new Vector2(pts[i].x, pts[i].z), new Vector2(pts[i + 1].x, pts[i + 1].z));
+            }
+            return sum;
+        }
+
+        private static void ComputeValidatedStructureOffsets(
+            List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
+            int[][] roadVertexIndices,
+            List<List<GraphEdge>> vertAdj,
+            int vCount,
+            float[] solvedGroundY,
+            float clampedGrade,
+            out float[] bridgeOffsets,
+            out float[] tunnelOffsets)
+        {
+            bridgeOffsets = new float[vCount];
+            tunnelOffsets = new float[vCount];
+
+            // Precompute required >= 6.0m vertical clearance above any lower crossed road for kept real viaducts
+            var bridgeRequiredLift = new Dictionary<int, float>();
+            for (int r = 0; r < roads.Count; r++)
+            {
+                var road = roads[r];
+                if (!road.IsBridge && road.Layer <= 0) continue;
+
+                float maxUnderDiff = 0f;
+                int[] brIdx = roadVertexIndices[r];
+                float brMinGround = float.MaxValue;
+                for (int i = 0; i < brIdx.Length; i++)
+                {
+                    brMinGround = Mathf.Min(brMinGround, solvedGroundY[brIdx[i]]);
+                }
+
+                for (int o = 0; o < roads.Count; o++)
+                {
+                    if (o == r) continue;
+                    var other = roads[o];
+                    if (other.IsBridge || other.Layer > 0) continue;
+                    if (!PolylinesActuallyCross2D(road.Points, other.Points)) continue;
+
+                    int[] oIdx = roadVertexIndices[o];
+                    for (int j = 0; j < oIdx.Length; j++)
+                    {
+                        float underY = solvedGroundY[oIdx[j]];
+                        maxUnderDiff = Mathf.Max(maxUnderDiff, (underY + MinViaductClearanceMeters * Mathf.Max(1, road.Layer)) - brMinGround);
+                    }
+                }
+
+                bridgeRequiredLift[r] = Mathf.Max(MinViaductClearanceMeters * Mathf.Max(1, road.Layer), maxUnderDiff);
+            }
+
+            if (bridgeRequiredLift.Count > 0)
+            {
+                var seedDist = new float[vCount];
+                var targetOffset = new float[vCount];
+                var rampLen = new float[vCount];
+                for (int i = 0; i < vCount; i++)
+                {
+                    seedDist[i] = float.MaxValue;
+                    rampLen[i] = MinViaductRampLengthMeters;
+                }
+
+                var queue = new List<int>(64);
+                foreach (var kv in bridgeRequiredLift)
+                {
+                    int r = kv.Key;
+                    float targetLift = kv.Value;
+                    float reqRampLen = Mathf.Max(MinViaductRampLengthMeters, targetLift / Mathf.Max(0.05f, clampedGrade));
+                    int[] indices = roadVertexIndices[r];
+
+                    for (int i = 0; i < indices.Length; i++)
+                    {
+                        int v = indices[i];
+                        seedDist[v] = 0f;
+                        targetOffset[v] = Mathf.Max(targetOffset[v], targetLift);
+                        rampLen[v] = Mathf.Max(rampLen[v], reqRampLen);
+                        queue.Add(v);
+                    }
+                }
+
+                PropagateRampField(vertAdj, vCount, queue, seedDist, targetOffset, rampLen, skipTunnels: true);
+                for (int v = 0; v < vCount; v++)
+                {
+                    if (seedDist[v] <= rampLen[v])
+                    {
+                        bridgeOffsets[v] = targetOffset[v] * EvaluateEasedRamp(seedDist[v], rampLen[v]);
+                    }
+                }
+            }
+
+            // Kept tunnels (>= 25m and verified 40m approaches both ends)
+            bool hasAnyKeptTunnel = false;
+            for (int r = 0; r < roads.Count; r++)
+            {
+                if (roads[r].IsTunnel || roads[r].Layer < 0) { hasAnyKeptTunnel = true; break; }
+            }
+
+            if (hasAnyKeptTunnel)
+            {
+                var seedDist = new float[vCount];
+                var targetDepth = new float[vCount];
+                var rampLen = new float[vCount];
+                for (int i = 0; i < vCount; i++)
+                {
+                    seedDist[i] = float.MaxValue;
+                    rampLen[i] = MinTunnelBothSidesRampMeters;
+                }
+
+                var queue = new List<int>(64);
+                float reqRamp = Mathf.Max(MinTunnelBothSidesRampMeters, TunnelDepthMeters / Mathf.Max(0.05f, clampedGrade));
+                for (int r = 0; r < roads.Count; r++)
+                {
+                    var road = roads[r];
+                    if (!road.IsTunnel && road.Layer >= 0) continue;
+                    int[] indices = roadVertexIndices[r];
+                    float depth = TunnelDepthMeters * Mathf.Max(1, Mathf.Abs(road.Layer));
+
+                    for (int i = 0; i < indices.Length; i++)
+                    {
+                        int v = indices[i];
+                        seedDist[v] = 0f;
+                        targetDepth[v] = Mathf.Max(targetDepth[v], depth);
+                        rampLen[v] = Mathf.Max(rampLen[v], reqRamp);
+                        queue.Add(v);
+                    }
+                }
+
+                PropagateRampField(vertAdj, vCount, queue, seedDist, targetDepth, rampLen, skipTunnels: false);
+                for (int v = 0; v < vCount; v++)
+                {
+                    if (seedDist[v] <= rampLen[v])
+                    {
+                        tunnelOffsets[v] = -targetDepth[v] * EvaluateEasedRamp(seedDist[v], rampLen[v]);
+                    }
+                }
+            }
+        }
+
+        private static void PropagateRampField(
+            List<List<GraphEdge>> vertAdj,
+            int vCount,
+            List<int> queue,
+            float[] seedDist,
+            float[] targetMag,
+            float[] rampLen,
+            bool skipTunnels)
+        {
+            var visited = new bool[vCount];
+            while (queue.Count > 0)
+            {
+                int bestIdx = -1;
+                float bestVal = -1f;
+                for (int i = 0; i < queue.Count; i++)
+                {
+                    int cand = queue[i];
+                    if (visited[cand]) continue;
+                    float candMag = targetMag[cand] * EvaluateEasedRamp(seedDist[cand], rampLen[cand]);
+                    if (candMag > bestVal)
+                    {
+                        bestVal = candMag;
+                        bestIdx = i;
+                    }
+                }
+
+                if (bestIdx < 0) break;
+                int u = queue[bestIdx];
+                queue.RemoveAt(bestIdx);
+                if (visited[u]) continue;
+                visited[u] = true;
+
+                float curMaxDist = rampLen[u];
+                if (seedDist[u] >= curMaxDist) continue;
+
+                List<GraphEdge> edges = vertAdj[u];
+                for (int k = 0; k < edges.Count; k++)
+                {
+                    GraphEdge e = edges[k];
+                    if (skipTunnels && e.IsTunnel) continue;
+                    if (!skipTunnels && e.IsBridge) continue;
+
+                    float nd = seedDist[u] + e.Length2D;
+                    if (nd > curMaxDist) continue;
+
+                    float propMag = targetMag[u] * EvaluateEasedRamp(nd, curMaxDist);
+                    float existingMag = targetMag[e.ToVertex] * EvaluateEasedRamp(seedDist[e.ToVertex], rampLen[e.ToVertex]);
+                    if (propMag > existingMag)
+                    {
+                        seedDist[e.ToVertex] = nd;
+                        targetMag[e.ToVertex] = targetMag[u];
+                        rampLen[e.ToVertex] = curMaxDist;
+                        queue.Add(e.ToVertex);
+                    }
+                }
+            }
+        }
+
+        private static bool PolylinesActuallyCross2D(Vector3[] aPts, Vector3[] bPts)
+        {
+            for (int i = 0; i < aPts.Length - 1; i++)
+            {
+                Vector2 a0 = new Vector2(aPts[i].x, aPts[i].z);
+                Vector2 a1 = new Vector2(aPts[i + 1].x, aPts[i + 1].z);
+
+                for (int j = 0; j < bPts.Length - 1; j++)
+                {
+                    Vector2 b0 = new Vector2(bPts[j].x, bPts[j].z);
+                    Vector2 b1 = new Vector2(bPts[j + 1].x, bPts[j + 1].z);
+
+                    if ((a0 - b0).sqrMagnitude < 0.04f || (a0 - b1).sqrMagnitude < 0.04f ||
+                        (a1 - b0).sqrMagnitude < 0.04f || (a1 - b1).sqrMagnitude < 0.04f)
+                    {
+                        continue;
+                    }
+
+                    if (SegmentsCross2D(a0, a1, b0, b1))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static bool SegmentsCross2D(Vector2 a0, Vector2 a1, Vector2 b0, Vector2 b1)
+        {
+            Vector2 r = a1 - a0;
+            Vector2 s = b1 - b0;
+            float denom = r.x * s.y - r.y * s.x;
+            if (Mathf.Abs(denom) < 1e-5f) return false;
+
+            Vector2 qp = b0 - a0;
+            float t = (qp.x * s.y - qp.y * s.x) / denom;
+            float u = (qp.x * r.y - qp.y * r.x) / denom;
+            return t >= 0.02f && t <= 0.98f && u >= 0.02f && u <= 0.98f;
+        }
+
+        /// <summary>
+        /// Generates seamless mitered extruded concrete bridge decks, outer-only guardrails,
+        /// piers (~20m), continuous tunnel retaining walls, and overhead slabs ONLY for validated
+        /// structures (>= 25m). Zero NetworkObjects; non-static for URP & OpenGL ES.
+        /// </summary>
+        public static StructuresBuildReport BuildBridgesAndTunnels(
+            List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
+            LuandaCoastlineAndHorizonBuilder.TerrainHeightContext terrainCtx,
+            LuandaGeoJsonRoadImporter.MaterialsBundle mats)
+        {
+            var root = new GameObject("Luanda_BridgesAndTunnels");
+            root.isStatic = false;
+
+            var concreteWithColAcc = new LuandaGeoJsonRoadImporter.ChunkAccumulator();
+            int chunkCounter = 0;
+            int viaductCount = 0;
+            int tunnelCount = 0;
+            int pillarCount = 0;
+
+            var unitMitersByRoad = new Vector3[roads.Count][];
+            for (int r = 0; r < roads.Count; r++)
+            {
+                Vector3[] pts = roads[r].Points;
+                if (pts == null || pts.Length < 2) continue;
+                var miters = new Vector3[pts.Length];
+                for (int i = 0; i < pts.Length; i++)
+                {
+                    miters[i] = LuandaGeoJsonRoadImporter.ComputeMiterRight(pts, i, 1f);
+                }
+                unitMitersByRoad[r] = miters;
+            }
+
+            for (int r = 0; r < roads.Count; r++)
+            {
+                var road = roads[r];
+                Vector3[] pts = road.Points;
+                float[] offsets = road.StructureOffsets;
+                float[] surfGround = road.SurfaceGroundYs;
+                Vector3[] unitMiters = unitMitersByRoad[r];
+                if (pts == null || pts.Length < 2 || offsets == null || surfGround == null || unitMiters == null)
+                {
+                    continue;
+                }
+
+                bool isBridge = road.IsBridge || road.Layer > 0;
+                bool isTunnel = road.IsTunnel || road.Layer < 0;
+                if (isBridge) viaductCount++;
+                if (isTunnel) tunnelCount++;
+
+                float halfW = road.WidthMeters * 0.5f;
+                int count = pts.Length;
+
+                // 1. Continuous mitered concrete viaduct deck spans & outer parapets
+                EmitContinuousDeckSpans(
+                    concreteWithColAcc, root.transform, road, unitMiters, isBridge, ViaductDeckThicknessMeters,
+                    mats.BuildingConcrete, ref chunkCounter);
+
+                EmitContinuousParapets(
+                    concreteWithColAcc, root.transform, roads, r, unitMiters, ViaductDeckThicknessMeters,
+                    mats.Curb, ref chunkCounter);
+
+                // 2. Concrete piers (~20m) down to terrain for elevated spans
+                float accumPillarDist = PillarSpacingMeters * 0.5f;
+                bool placedBridgeMidPillar = false;
+
+                for (int i = 0; i < count - 1; i++)
+                {
+                    float avgOffset = 0.5f * (offsets[i] + offsets[i + 1]);
+                    if (avgOffset < 1.50f) continue;
+
+                    Vector3 a = pts[i];
+                    Vector3 b = pts[i + 1];
+                    Vector2 flatDelta = new Vector2(b.x - a.x, b.z - a.z);
+                    float segLen2D = flatDelta.magnitude;
+                    if (segLen2D < 0.25f) continue;
+
+                    Vector3 flatFwd = new Vector3(flatDelta.x / segLen2D, 0f, flatDelta.y / segLen2D);
+                    Vector3 right = new Vector3(flatFwd.z, 0f, -flatFwd.x);
+
+                    float cursor = 0f;
+                    if (isBridge && !placedBridgeMidPillar && i == (count - 1) / 2)
+                    {
+                        placedBridgeMidPillar = true;
+                        Vector3 mid = Vector3.Lerp(a, b, 0.5f);
+                        pillarCount += EmitSafeBridgePiers(
+                            concreteWithColAcc, root.transform, mid, right, halfW,
+                            avgOffset, ViaductDeckThicknessMeters, terrainCtx, roads, r, mats.Curb, ref chunkCounter);
+                    }
+
+                    while (cursor + (PillarSpacingMeters - accumPillarDist) <= segLen2D)
+                    {
+                        cursor += PillarSpacingMeters - accumPillarDist;
+                        accumPillarDist = 0f;
+                        float t = cursor / segLen2D;
+                        Vector3 station = Vector3.Lerp(a, b, t);
+                        pillarCount += EmitSafeBridgePiers(
+                            concreteWithColAcc, root.transform, station, right, halfW,
+                            Mathf.Lerp(offsets[i], offsets[i + 1], t),
+                            ViaductDeckThicknessMeters, terrainCtx, roads, r, mats.Curb, ref chunkCounter);
+                    }
+                    accumPillarDist += segLen2D - cursor;
+                }
+
+                // 3. Continuous mitered tunnel retaining walls & overhead slabs (only if tunnel survived validation)
+                if (isTunnel)
+                {
+                    EmitContinuousTunnelWalls(
+                        concreteWithColAcc, root.transform, roads, r, unitMiters, isTunnel,
+                        mats.Curb, ref chunkCounter);
+
+                    if (!HasOverheadBridgeDeckCoveringSegment(road, roads, r))
+                    {
+                        EmitContinuousTunnelRoofSlab(
+                            concreteWithColAcc, root.transform, road, unitMiters, mats.BuildingConcrete, ref chunkCounter);
+                    }
+                }
+            }
+
+            int drawCallsBefore = chunkCounter;
+            FlushNonStaticChunk(concreteWithColAcc, root.transform, "Structures_Concrete_Col", mats.Curb, true, ref chunkCounter);
+            return new StructuresBuildReport(viaductCount, tunnelCount, pillarCount, chunkCounter - drawCallsBefore);
+        }
+
+        private static void EmitContinuousDeckSpans(
+            LuandaGeoJsonRoadImporter.ChunkAccumulator acc,
+            Transform parent,
+            LuandaGeoJsonRoadImporter.RoadFeatureData road,
+            Vector3[] unitMiters,
+            bool isBridge,
+            float deckThickness,
+            Material mat,
+            ref int chunkCounter)
+        {
+            Vector3[] pts = road.Points;
+            float[] offsets = road.StructureOffsets;
+            int count = pts.Length;
+
+            var emitSeg = new bool[count - 1];
+            bool anySeg = false;
+            for (int i = 0; i < count - 1; i++)
+            {
+                float avgOff = 0.5f * (offsets[i] + offsets[i + 1]);
+                emitSeg[i] = isBridge || avgOff >= 0.24f;
+                if (emitSeg[i]) anySeg = true;
+            }
+
+            if (!anySeg) return;
+
+            int segIdx = 0;
+            while (segIdx < count - 1)
+            {
+                if (!emitSeg[segIdx])
+                {
+                    segIdx++;
+                    continue;
+                }
+
+                int s = segIdx;
+                while (segIdx < count - 1 && emitSeg[segIdx]) segIdx++;
+                int e = segIdx;
+
+                int n = (e - s) + 1;
+                var topPts = new Vector3[n];
+                var spanMiters = new Vector3[n];
+                var widths = new float[n];
+                var heights = new float[n];
+
+                for (int k = 0; k < n; k++)
+                {
+                    int src = s + k;
+                    float rampT = Mathf.Clamp01((offsets[src] - 0.15f) / 0.75f);
+                    topPts[k] = pts[src] - Vector3.up * 0.035f;
+                    spanMiters[k] = unitMiters[src];
+                    widths[k] = road.WidthMeters + Mathf.Lerp(0.10f, 0.56f, rampT);
+                    heights[k] = Mathf.Lerp(0.18f, deckThickness, rampT);
+                }
+
+                Mesh beam = BuildContinuousSweptBeam(topPts, spanMiters, widths, heights);
+                AddNonStaticChunk(acc, beam, parent, "Viaduct_Structure_Col", mat, true, ref chunkCounter);
+            }
+        }
+
+        private static void EmitContinuousParapets(
+            LuandaGeoJsonRoadImporter.ChunkAccumulator acc,
+            Transform parent,
+            List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
+            int selfIdx,
+            Vector3[] unitMiters,
+            float deckThickness,
+            Material mat,
+            ref int chunkCounter)
+        {
+            var road = roads[selfIdx];
+            Vector3[] pts = road.Points;
+            float[] offsets = road.StructureOffsets;
+            int count = pts.Length;
+            float halfW = road.WidthMeters * 0.5f;
+            float lateralCenterOffset = halfW + 0.22f;
+
+            for (int side = -1; side <= 1; side += 2)
+            {
+                var emitNode = new bool[count];
+                for (int i = 0; i < count; i++)
+                {
+                    if (offsets[i] < 0.48f) continue;
+
+                    Vector3 lateralAnchor = pts[i] + unitMiters[i] * (side * (halfW + 0.26f));
+                    if (IsProbeInsideSameLevelRoad(lateralAnchor, pts[i].y, roads, selfIdx, lateralMargin: 0.65f, maxVertDiff: 2.2f))
+                    {
+                        continue;
+                    }
+
+                    emitNode[i] = true;
+                }
+
+                int idx = 0;
+                while (idx < count)
+                {
+                    if (!emitNode[idx])
+                    {
+                        idx++;
+                        continue;
+                    }
+
+                    int s = idx;
+                    while (idx < count && emitNode[idx]) idx++;
+                    int e = idx - 1;
+                    if (e - s < 1) continue;
+
+                    int n = (e - s) + 1;
+                    var topPts = new Vector3[n];
+                    var spanMiters = new Vector3[n];
+                    var widths = new float[n];
+                    var heights = new float[n];
+
+                    for (int k = 0; k < n; k++)
+                    {
+                        int src = s + k;
+                        bool taperStart = k == 0 && n >= 3 && offsets[s] < 2.2f;
+                        bool taperEnd = k == n - 1 && n >= 3 && offsets[e] < 2.2f;
+                        float topRise = (taperStart || taperEnd) ? 0.24f : GuardrailHeightMeters;
+                        float rampT = Mathf.Clamp01((offsets[src] - 0.15f) / 0.75f);
+                        float underThick = Mathf.Lerp(0.18f, deckThickness, rampT);
+
+                        topPts[k] = pts[src] + unitMiters[src] * (side * lateralCenterOffset) + Vector3.up * topRise;
+                        spanMiters[k] = unitMiters[src];
+                        widths[k] = GuardrailWidthMeters;
+                        heights[k] = topRise + underThick - 0.035f;
+                    }
+
+                    Mesh beam = BuildContinuousSweptBeam(topPts, spanMiters, widths, heights);
+                    AddNonStaticChunk(acc, beam, parent, "Viaduct_Structure_Col", mat, true, ref chunkCounter);
+                }
+            }
+        }
+
+        private static void EmitContinuousTunnelWalls(
+            LuandaGeoJsonRoadImporter.ChunkAccumulator acc,
+            Transform parent,
+            List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
+            int selfIdx,
+            Vector3[] unitMiters,
+            bool isTunnel,
+            Material mat,
+            ref int chunkCounter)
+        {
+            var road = roads[selfIdx];
+            Vector3[] pts = road.Points;
+            float[] offsets = road.StructureOffsets;
+            float[] surfGround = road.SurfaceGroundYs;
+            int count = pts.Length;
+            float halfW = road.WidthMeters * 0.5f;
+            float wallCenterOffset = halfW + 0.30f;
+
+            for (int side = -1; side <= 1; side += 2)
+            {
+                var emitNode = new bool[count];
+                var nodeTopY = new float[count];
+
+                for (int i = 0; i < count; i++)
+                {
+                    if (!isTunnel && offsets[i] > -0.35f) continue;
+
+                    Vector3 wallCenter = pts[i] + unitMiters[i] * (side * wallCenterOffset);
+                    if (IsProbeInsideSameLevelRoad(wallCenter, pts[i].y, roads, selfIdx, lateralMargin: 0.45f, maxVertDiff: 1.5f))
+                    {
+                        continue;
+                    }
+
+                    float topY = surfGround[i] + 0.16f;
+                    if (TryFindMinimumOverheadRoadY(wallCenter, pts[i].y + 1.6f, roads, selfIdx, 0.70f, out float minOverheadY))
+                    {
+                        topY = Mathf.Min(topY, minOverheadY - 0.12f);
+                    }
+
+                    float botY = pts[i].y - 0.35f;
+                    if (topY - botY < 0.70f) continue;
+
+                    emitNode[i] = true;
+                    nodeTopY[i] = topY;
+                }
+
+                int idx = 0;
+                while (idx < count)
+                {
+                    if (!emitNode[idx])
+                    {
+                        idx++;
+                        continue;
+                    }
+
+                    int s = idx;
+                    while (idx < count && emitNode[idx]) idx++;
+                    int e = idx - 1;
+                    if (e - s < 1) continue;
+
+                    int n = (e - s) + 1;
+                    var topPts = new Vector3[n];
+                    var spanMiters = new Vector3[n];
+                    var widths = new float[n];
+                    var heights = new float[n];
+
+                    for (int k = 0; k < n; k++)
+                    {
+                        int src = s + k;
+                        float botY = pts[src].y - 0.35f;
+                        bool taperEnd = (k == 0 || k == n - 1) && n >= 3 && offsets[src] > -1.2f;
+                        float yTop = taperEnd ? Mathf.Max(pts[src].y + 0.05f, nodeTopY[src] - 0.14f) : nodeTopY[src];
+                        Vector3 wallCenter = pts[src] + unitMiters[src] * (side * wallCenterOffset);
+                        topPts[k] = new Vector3(wallCenter.x, yTop, wallCenter.z);
+                        spanMiters[k] = unitMiters[src];
+                        widths[k] = TunnelWallWidthMeters;
+                        heights[k] = Mathf.Max(0.42f, yTop - botY);
+                    }
+
+                    Mesh wallBeam = BuildContinuousSweptBeam(topPts, spanMiters, widths, heights);
+                    AddNonStaticChunk(acc, wallBeam, parent, "Tunnel_Structure_Col", mat, true, ref chunkCounter);
+                }
+            }
+        }
+
+        private static void EmitContinuousTunnelRoofSlab(
+            LuandaGeoJsonRoadImporter.ChunkAccumulator acc,
+            Transform parent,
+            LuandaGeoJsonRoadImporter.RoadFeatureData road,
+            Vector3[] unitMiters,
+            Material mat,
+            ref int chunkCounter)
+        {
+            Vector3[] pts = road.Points;
+            float[] surfGround = road.SurfaceGroundYs;
+            int count = pts.Length;
+            if (count < 2) return;
+
+            var topPts = new Vector3[count];
+            var widths = new float[count];
+            var heights = new float[count];
+
+            for (int i = 0; i < count; i++)
+            {
+                topPts[i] = new Vector3(pts[i].x, surfGround[i] - 0.055f, pts[i].z);
+                widths[i] = road.WidthMeters + 0.65f;
+                heights[i] = TunnelRoofThicknessMeters;
+            }
+
+            Mesh roof = BuildContinuousSweptBeam(topPts, unitMiters, widths, heights);
+            AddNonStaticChunk(acc, roof, parent, "Tunnel_Roof_Col", mat, true, ref chunkCounter);
+        }
+
+        private static bool HasOverheadBridgeDeckCoveringSegment(
+            LuandaGeoJsonRoadImporter.RoadFeatureData tunnelRoad,
+            List<LuandaGeoJsonRoadImporter.RoadFeatureData> allRoads,
+            int selfIdx)
+        {
+            for (int o = 0; o < allRoads.Count; o++)
+            {
+                if (o == selfIdx) continue;
+                var other = allRoads[o];
+                if (!other.IsBridge && other.Layer <= 0) continue;
+                if (PolylinesActuallyCross2D(tunnelRoad.Points, other.Points))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool IsProbeInsideSameLevelRoad(
+            Vector3 probe,
+            float refY,
+            List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
+            int selfRoadIdx,
+            float lateralMargin,
+            float maxVertDiff)
+        {
+            Vector2 p2 = new Vector2(probe.x, probe.z);
+            for (int r = 0; r < roads.Count; r++)
+            {
+                if (r == selfRoadIdx) continue;
+                var other = roads[r];
+                float threshold = other.WidthMeters * 0.5f + lateralMargin;
+                float thresholdSq = threshold * threshold;
+                Vector3[] oPts = other.Points;
+
+                for (int i = 0; i < oPts.Length - 1; i++)
+                {
+                    Vector2 closest = ClosestPointOnSegment2D(p2, new Vector2(oPts[i].x, oPts[i].z), new Vector2(oPts[i + 1].x, oPts[i + 1].z));
+                    Vector3 closest3 = Vector3.Lerp(oPts[i], oPts[i + 1],
+                        Vector2.Distance(new Vector2(oPts[i].x, oPts[i].z), closest) /
+                        Mathf.Max(0.01f, Vector2.Distance(new Vector2(oPts[i].x, oPts[i].z), new Vector2(oPts[i + 1].x, oPts[i + 1].z))));
+
+                    if (Mathf.Abs(closest3.y - refY) > maxVertDiff) continue;
+                    Vector2 delta = p2 - closest;
+                    if (delta.sqrMagnitude < thresholdSq)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static bool TryFindMinimumOverheadRoadY(
+            Vector3 probe,
+            float minOverheadY,
+            List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
+            int selfRoadIdx,
+            float lateralMargin,
+            out float lowestY)
+        {
+            lowestY = float.MaxValue;
+            Vector2 p2 = new Vector2(probe.x, probe.z);
+
+            for (int r = 0; r < roads.Count; r++)
+            {
+                if (r == selfRoadIdx) continue;
+                var other = roads[r];
+                float threshold = other.WidthMeters * 0.5f + lateralMargin;
+                float thresholdSq = threshold * threshold;
+                Vector3[] oPts = other.Points;
+
+                for (int i = 0; i < oPts.Length - 1; i++)
+                {
+                    Vector2 a2 = new Vector2(oPts[i].x, oPts[i].z);
+                    Vector2 b2 = new Vector2(oPts[i + 1].x, oPts[i + 1].z);
+                    Vector2 ab2 = b2 - a2;
+                    float lenSq = ab2.sqrMagnitude;
+                    float t = lenSq > 1e-4f ? Mathf.Clamp01(Vector2.Dot(p2 - a2, ab2) / lenSq) : 0f;
+                    Vector3 closest = Vector3.Lerp(oPts[i], oPts[i + 1], t);
+                    if (closest.y < minOverheadY) continue;
+
+                    Vector2 delta = p2 - new Vector2(closest.x, closest.z);
+                    if (delta.sqrMagnitude < thresholdSq && closest.y < lowestY)
+                    {
+                        lowestY = closest.y;
+                    }
+                }
+            }
+
+            return lowestY < float.MaxValue;
+        }
+
+        private static Mesh BuildContinuousSweptBeam(
+            Vector3[] topCenterStations,
+            Vector3[] unitMiterRights,
+            float[] widths,
+            float[] heightsDown)
+        {
+            int n = topCenterStations.Length;
+            var tl = new Vector3[n];
+            var tr = new Vector3[n];
+            var bl = new Vector3[n];
+            var br = new Vector3[n];
+
+            for (int i = 0; i < n; i++)
+            {
+                float hw = widths[i] * 0.5f;
+                Vector3 rVec = unitMiterRights[i] * hw;
+                Vector3 down = Vector3.down * heightsDown[i];
+                tl[i] = topCenterStations[i] - rVec;
+                tr[i] = topCenterStations[i] + rVec;
+                bl[i] = tl[i] + down;
+                br[i] = tr[i] + down;
+            }
+
+            var verts = new List<Vector3>((n - 1) * 16 + 8);
+            var norms = new List<Vector3>((n - 1) * 16 + 8);
+            var uvs = new List<Vector2>((n - 1) * 16 + 8);
+            var tris = new List<int>((n - 1) * 24 + 12);
+
+            void AddQuad(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, Vector3 normal, float u0, float u1)
+            {
+                int vIdx = verts.Count;
+                verts.Add(p0); verts.Add(p1); verts.Add(p2); verts.Add(p3);
+                norms.Add(normal); norms.Add(normal); norms.Add(normal); norms.Add(normal);
+                uvs.Add(new Vector2(0f, u0));
+                uvs.Add(new Vector2(0f, u1));
+                uvs.Add(new Vector2(1f, u1));
+                uvs.Add(new Vector2(1f, u0));
+                tris.Add(vIdx); tris.Add(vIdx + 1); tris.Add(vIdx + 2);
+                tris.Add(vIdx); tris.Add(vIdx + 2); tris.Add(vIdx + 3);
+            }
+
+            float dist = 0f;
+            for (int i = 0; i < n - 1; i++)
+            {
+                float segLen = Vector3.Distance(topCenterStations[i], topCenterStations[i + 1]);
+                float u0 = dist / 4f;
+                dist += segLen;
+                float u1 = dist / 4f;
+
+                Vector3 fwd = (topCenterStations[i + 1] - topCenterStations[i]);
+                if (fwd.sqrMagnitude < 1e-6f) fwd = Vector3.forward;
+                else fwd.Normalize();
+
+                Vector3 avgRight = (unitMiterRights[i] + unitMiterRights[i + 1]);
+                if (avgRight.sqrMagnitude < 1e-6f) avgRight = Vector3.right;
+                else avgRight.Normalize();
+
+                Vector3 topNorm = Vector3.Cross(fwd, avgRight).normalized;
+                if (topNorm.y < 0f) topNorm = -topNorm;
+
+                AddQuad(tl[i], tl[i + 1], tr[i + 1], tr[i], topNorm, u0, u1);
+                AddQuad(bl[i], br[i], br[i + 1], bl[i + 1], -topNorm, u0, u1);
+                AddQuad(bl[i], bl[i + 1], tl[i + 1], tl[i], -avgRight, u0, u1);
+                AddQuad(tr[i], tr[i + 1], br[i + 1], br[i], avgRight, u0, u1);
+            }
+
+            Vector3 startFwd = (topCenterStations[1] - topCenterStations[0]).normalized;
+            if (startFwd.sqrMagnitude < 1e-4f) startFwd = Vector3.forward;
+            AddQuad(bl[0], tl[0], tr[0], br[0], -startFwd, 0f, 1f);
+
+            Vector3 endFwd = (topCenterStations[n - 1] - topCenterStations[n - 2]).normalized;
+            if (endFwd.sqrMagnitude < 1e-4f) endFwd = Vector3.forward;
+            AddQuad(br[n - 1], tr[n - 1], tl[n - 1], bl[n - 1], endFwd, 0f, 1f);
+
+            var mesh = new Mesh();
+            mesh.SetVertices(verts);
+            mesh.SetNormals(norms);
+            mesh.SetUVs(0, uvs);
+            mesh.SetTriangles(tris, 0);
+            mesh.RecalculateBounds();
+            return mesh;
+        }
+
+        private static int EmitSafeBridgePiers(
+            LuandaGeoJsonRoadImporter.ChunkAccumulator acc,
+            Transform parent,
+            Vector3 deckCenter,
+            Vector3 right,
+            float halfW,
+            float offsetAboveTerrain,
+            float deckThickness,
+            LuandaCoastlineAndHorizonBuilder.TerrainHeightContext terrainCtx,
+            List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
+            int selfRoadIdx,
+            Material mat,
+            ref int chunkCounter)
+        {
+            if (offsetAboveTerrain < 1.35f) return 0;
+
+            float soffitY = deckCenter.y - deckThickness - 0.03f;
+            float baseOffset = halfW * 0.62f;
+            bool leftOk = TryFindSafeLateralPierOffset(deckCenter, -right, baseOffset, roads, selfRoadIdx, out float leftLat);
+            bool rightOk = TryFindSafeLateralPierOffset(deckCenter, right, baseOffset, roads, selfRoadIdx, out float rightLat);
+
+            int placed = 0;
+            Vector3 leftPos = deckCenter - right * leftLat;
+            Vector3 rightPos = deckCenter + right * rightLat;
+
+            if (leftOk)
+            {
+                EmitSingleColumn(acc, parent, leftPos, soffitY, terrainCtx, mat, ref chunkCounter, ref placed);
+            }
+            if (rightOk)
+            {
+                EmitSingleColumn(acc, parent, rightPos, soffitY, terrainCtx, mat, ref chunkCounter, ref placed);
+            }
+
+            if (leftOk && rightOk && Mathf.Max(leftLat, rightLat) > halfW + 0.35f)
+            {
+                Vector3 capA = new Vector3(leftPos.x, soffitY, leftPos.z);
+                Vector3 capB = new Vector3(rightPos.x, soffitY, rightPos.z);
+                Vector3 dir = (capB - capA).normalized;
+                Vector3 ortho = Vector3.Cross(Vector3.up, dir).normalized;
+                Mesh cap = BuildContinuousSweptBeam(
+                    new[] { capA - dir * 0.50f, capB + dir * 0.50f },
+                    new[] { ortho, ortho },
+                    new[] { 0.88f, 0.88f },
+                    new[] { 0.54f, 0.54f });
+                AddNonStaticChunk(acc, cap, parent, "Viaduct_Structure_Col", mat, true, ref chunkCounter);
+            }
+
+            return placed;
+        }
+
+        private static bool TryFindSafeLateralPierOffset(
+            Vector3 center,
+            Vector3 lateralDir,
+            float initialDist,
+            List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
+            int selfRoadIdx,
+            out float safeDist)
+        {
+            for (float d = initialDist; d <= initialDist + 14.0f; d += 1.5f)
+            {
+                Vector3 probe = center + lateralDir * d;
+                if (!OverlapsAnyRoadOrTunnel(probe, roads, selfRoadIdx))
+                {
+                    safeDist = d;
+                    return true;
+                }
+            }
+            safeDist = initialDist;
+            return false;
+        }
+
+        private static bool OverlapsAnyRoadOrTunnel(
+            Vector3 probe,
+            List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
+            int selfRoadIdx)
+        {
+            var p2 = new Vector2(probe.x, probe.z);
+            for (int r = 0; r < roads.Count; r++)
+            {
+                if (r == selfRoadIdx) continue;
+                var other = roads[r];
+                bool otherIsTunnel = other.IsTunnel || other.Layer < 0;
+                float extra = otherIsTunnel ? 1.85f : 1.25f;
+                float clearance = other.WidthMeters * 0.5f + extra;
+
+                Vector3[] pts = other.Points;
+                for (int i = 0; i < pts.Length - 1; i++)
+                {
+                    Vector2 closest = ClosestPointOnSegment2D(p2, new Vector2(pts[i].x, pts[i].z), new Vector2(pts[i + 1].x, pts[i + 1].z));
+                    if (Vector2.Distance(p2, closest) < clearance)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static void EmitSingleColumn(
+            LuandaGeoJsonRoadImporter.ChunkAccumulator acc,
+            Transform parent,
+            Vector3 worldTopXZ,
+            float soffitY,
+            LuandaCoastlineAndHorizonBuilder.TerrainHeightContext terrainCtx,
+            Material mat,
+            ref int chunkCounter,
+            ref int placed)
+        {
+            float groundY = terrainCtx.SampleWorldY(worldTopXZ.x, worldTopXZ.z) - 1.4f;
+            float height = soffitY - groundY;
+            if (height < 0.8f) return;
+
+            Vector3 colCenter = new Vector3(worldTopXZ.x, groundY + height * 0.5f, worldTopXZ.z);
+            Mesh box = LuandaGeoJsonRoadImporter.CreateTranslatedBoxMesh(colCenter, new Vector3(0.86f, height, 0.86f));
+            AddNonStaticChunk(acc, box, parent, "Viaduct_Structure_Col", mat, true, ref chunkCounter);
+            placed++;
+        }
+
+        private static float EvaluateEasedRamp(float distance, float totalLength)
+        {
+            if (distance <= 0f || totalLength <= 0.01f) return 1f;
+            float t = Mathf.Clamp01(distance / totalLength);
+            if (t >= 1f) return 0f;
+
+            const float f = 0.22f;
+            float denom = 1f - f;
+            if (t < f)
+            {
+                return 1f - (t * t) / (2f * f * denom);
+            }
+            if (t > 1f - f)
+            {
+                float rem = 1f - t;
+                return (rem * rem) / (2f * f * denom);
+            }
+            return 1f - (t - f * 0.5f) / denom;
+        }
+
+        private static Vector2 ClosestPointOnSegment2D(Vector2 p, Vector2 a, Vector2 b)
+        {
+            Vector2 ab = b - a;
+            float lenSq = ab.sqrMagnitude;
+            if (lenSq <= 1e-4f) return a;
+            float t = Mathf.Clamp01(Vector2.Dot(p - a, ab) / lenSq);
+            return a + ab * t;
+        }
+
+        private static Vector3[] SubdividePolyline(Vector3[] src, float maxStepMeters)
+        {
+            if (src == null || src.Length < 2) return src;
+
+            var list = new List<Vector3>(src.Length * 2);
+            list.Add(src[0]);
+
+            for (int i = 1; i < src.Length; i++)
+            {
+                Vector3 a = src[i - 1];
+                Vector3 b = src[i];
+                float len2D = Vector2.Distance(new Vector2(a.x, a.z), new Vector2(b.x, b.z));
+                int steps = Mathf.Max(1, Mathf.CeilToInt(len2D / Mathf.Max(1.0f, maxStepMeters)));
+                for (int s = 1; s <= steps; s++)
+                {
+                    list.Add(Vector3.Lerp(a, b, s / (float)steps));
+                }
+            }
+
+            return list.ToArray();
+        }
+
+        private static void AddNonStaticChunk(
+            LuandaGeoJsonRoadImporter.ChunkAccumulator acc,
+            Mesh piece,
+            Transform parent,
+            string prefix,
+            Material mat,
+            bool withCollider,
+            ref int chunkCounter)
+        {
+            if (piece == null) return;
+            if (acc.PendingVertexCount + piece.vertexCount > 45000 && acc.PendingMeshes.Count > 0)
+            {
+                FlushNonStaticChunk(acc, parent, prefix, mat, withCollider, ref chunkCounter);
+            }
+            acc.PendingMeshes.Add(piece);
+            acc.PendingVertexCount += piece.vertexCount;
+        }
+
+        private static void FlushNonStaticChunk(
+            LuandaGeoJsonRoadImporter.ChunkAccumulator acc,
+            Transform parent,
+            string prefix,
+            Material mat,
+            bool withCollider,
+            ref int chunkCounter)
+        {
+            if (acc.PendingMeshes.Count == 0) return;
+
+            var combine = new CombineInstance[acc.PendingMeshes.Count];
+            for (int i = 0; i < acc.PendingMeshes.Count; i++)
+            {
+                combine[i] = new CombineInstance { mesh = acc.PendingMeshes[i], transform = Matrix4x4.identity };
+            }
+
+            var combined = new Mesh
+            {
+                indexFormat = IndexFormat.UInt16,
+                name = $"{prefix}_{chunkCounter:00}"
+            };
+            combined.CombineMeshes(combine, mergeSubMeshes: true, useMatrices: false);
+            combined.RecalculateBounds();
+
+            for (int i = 0; i < acc.PendingMeshes.Count; i++)
+            {
+                UnityEngine.Object.DestroyImmediate(acc.PendingMeshes[i]);
+            }
+            acc.PendingMeshes.Clear();
+            acc.PendingVertexCount = 0;
+
+            AssetDatabase.CreateAsset(combined, $"{LuandaGeoJsonRoadImporter.GeneratedMeshesFolder}/{combined.name}.asset");
+
+            var go = new GameObject(combined.name);
+            go.transform.SetParent(parent, false);
+            go.isStatic = false;
+            go.AddComponent<MeshFilter>().sharedMesh = combined;
+            go.AddComponent<MeshRenderer>().sharedMaterial = mat;
+            if (withCollider)
+            {
+                go.AddComponent<MeshCollider>().sharedMesh = combined;
+            }
+            chunkCounter++;
+        }
+    }
+}
