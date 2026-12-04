@@ -215,6 +215,7 @@ namespace Quadradinho.Editor
             public Material FoliageGold;
             public Material LandmarkTerracotta;
             public Material GlassBlue;
+            public Material GlassTower;
             public Material CandongueiroBlue;
             public Material BodyWhite;
             public Material RivalSilver;
@@ -473,7 +474,10 @@ namespace Quadradinho.Editor
                     ref meshChunks,
                     boundariesReport.BarrierReservedZones,
                     boundariesReport.GhostSegments,
-                    sampleTerrainWorldY: (wx, wz) => terrainCtx.SampleWorldY(wx, wz));
+                    sampleTerrainWorldY: (wx, wz) => terrainCtx.SampleWorldY(wx, wz),
+                    originLat: originLat,
+                    originLon: originLon,
+                    worldScale: worldScale);
             }
 
             GameObject hiaceGo = SpawnHiaceAndCameras(hiaceSnap, out HiaceWheelController wheelCtrl,
@@ -767,7 +771,10 @@ namespace Quadradinho.Editor
             int meshChunks = 0;
             int buildingCount = BuildUrbanBlockoutInternal(
                 roads, mapBounds, hiaceSnap.Point, stopSnaps, mats, ref meshChunks, extraReserved,
-                sampleTerrainWorldY: terrainSampler);
+                sampleTerrainWorldY: terrainSampler,
+                originLat: originLat,
+                originLon: originLon,
+                worldScale: worldScale);
 
             EditorSceneManager.MarkSceneDirty(active);
             EditorSceneManager.SaveScene(active, RealMapScenePath);
@@ -2765,11 +2772,14 @@ namespace Quadradinho.Editor
             ref int meshChunkCount,
             IReadOnlyList<(Vector2 center, float radius)> extraReservedAreas = null,
             IReadOnlyList<LuandaCircuitBoundariesBuilder.GhostRoadSegment> ghostRoads = null,
-            Func<float, float, float> sampleTerrainWorldY = null)
+            Func<float, float, float> sampleTerrainWorldY = null,
+            double originLat = DefaultOriginLat,
+            double originLon = DefaultOriginLon,
+            float worldScale = 0.40f)
         {
             return LuandaUrbanSceneryKitBuilder.BuildUrbanSceneryKit(
                 roads, mapBounds, hiaceSpawnPoint, stopSnaps, mats, ref meshChunkCount,
-                extraReservedAreas, ghostRoads, sampleTerrainWorldY);
+                extraReservedAreas, ghostRoads, sampleTerrainWorldY, originLat, originLon, worldScale);
         }
 
         private static List<(Vector2 center, float radius)> CollectBarrierReservedAreasFromScene()
@@ -3258,6 +3268,7 @@ namespace Quadradinho.Editor
                 FoliageGold = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_FoliageGold.mat", ParseHex("#C89B2B"), 0f, 0.15f),
                 LandmarkTerracotta = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_LandmarkRed.mat", ParseHex("#9E4735"), 0.04f, 0.24f),
                 GlassBlue = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_GlassBlue.mat", ParseHex("#2B6A94"), 0.65f, 0.86f),
+                GlassTower = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_GlassTower.mat", ParseHex("#1E5B88"), 0.72f, 0.88f),
                 CandongueiroBlue = LoadRequiredMaterial("Assets/_Project/Materials/Mat_Hiace_CandongueiroBlue.mat"),
                 BodyWhite = LoadRequiredMaterial("Assets/_Project/Materials/Mat_Hiace_BodyWhite.mat"),
                 RivalSilver = LoadRequiredMaterial("Assets/_Project/Materials/Mat_Rival_HyundaiSilver.mat"),

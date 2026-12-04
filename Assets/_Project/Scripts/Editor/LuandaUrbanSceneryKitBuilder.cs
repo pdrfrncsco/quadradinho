@@ -31,7 +31,7 @@ namespace Quadradinho.Editor
             }
         }
 
-        private sealed class RoadSpatialIndex
+        internal sealed class RoadSpatialIndex
         {
             private readonly Dictionary<long, List<int>> _buckets = new Dictionary<long, List<int>>();
             private readonly List<RoadSegmentEntry> _segments = new List<RoadSegmentEntry>(4096);
@@ -91,6 +91,118 @@ namespace Quadradinho.Editor
             public float ComputeNearestEdgeClearance(float x, float z, float extraMainAvenueMargin = 0f)
             {
                 return EvaluatePointClearance(x, z, extraMainAvenueMargin, out _);
+            }
+
+            public float ComputePointClearanceAndPush(float x, float z, out Vector2 pushAwayXZ, float extraMainAvenueMargin = 0f)
+            {
+                return EvaluatePointClearance(x, z, extraMainAvenueMargin, out pushAwayXZ);
+            }
+
+            public bool TryGetNearestRoadTangent(float x, float z, out Vector2 tangentXZ)
+            {
+                int bx = Mathf.FloorToInt(x / SpatialBucketSize);
+                int bz = Mathf.FloorToInt(z / SpatialBucketSize);
+                var p = new Vector2(x, z);
+                float bestDistSq = float.MaxValue;
+                tangentXZ = Vector2.up;
+                bool found = false;
+
+                for (int radius = 1; radius <= 2 && !found; radius++)
+                {
+                    for (int dz = -radius; dz <= radius; dz++)
+                    {
+                        for (int dx = -radius; dx <= radius; dx++)
+                        {
+                            if (!_buckets.TryGetValue(PackKey(bx + dx, bz + dz), out List<int> indices))
+                            {
+                                continue;
+                            }
+
+                            for (int k = 0; k < indices.Count; k++)
+                            {
+                                RoadSegmentEntry seg = _segments[indices[k]];
+                                Vector2 ab = seg.B - seg.A;
+                                if (ab.sqrMagnitude < 0.001f) continue;
+
+                                Vector2 proj = ClosestPointOnSegment2D(p, seg.A, seg.B);
+                                float dSq = (p - proj).sqrMagnitude;
+                                if (dSq < bestDistSq)
+                                {
+                                    bestDistSq = dSq;
+                                    tangentXZ = ab.normalized;
+                                    found = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                return found;
+            }
+
+            public bool IsPolygonClearOfRoads(Vector2[] poly, float requiredEdgeMargin)
+            {
+                if (poly == null || poly.Length < 3) return false;
+                for (int i = 0; i < poly.Length; i++)
+                {
+                    Vector2 a = poly[i];
+                    Vector2 b = poly[(i + 1) % poly.Length];
+
+                    if (EvaluatePointClearance(a.x, a.y, 0f, out _) < requiredEdgeMargin)
+                    {
+                        return false;
+                    }
+
+                    for (int s = 1; s <= 3; s++)
+                    {
+                        Vector2 sample = Vector2.Lerp(a, b, s * 0.25f);
+                        if (EvaluatePointClearance(sample.x, sample.y, 0f, out _) < requiredEdgeMargin)
+                        {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            }
+
+            public bool DoesPolygonCrossRoadCenterline(Vector2[] poly)
+            {
+                if (poly == null || poly.Length < 3) return false;
+                for (int i = 0; i < poly.Length; i++)
+                {
+                    Vector2 e0 = poly[i];
+                    Vector2 e1 = poly[(i + 1) % poly.Length];
+                    int minBx = Mathf.FloorToInt(Mathf.Min(e0.x, e1.x) / SpatialBucketSize) - 1;
+                    int maxBx = Mathf.FloorToInt(Mathf.Max(e0.x, e1.x) / SpatialBucketSize) + 1;
+                    int minBz = Mathf.FloorToInt(Mathf.Min(e0.y, e1.y) / SpatialBucketSize) - 1;
+                    int maxBz = Mathf.FloorToInt(Mathf.Max(e0.y, e1.y) / SpatialBucketSize) + 1;
+
+                    for (int bz = minBz; bz <= maxBz; bz++)
+                    {
+                        for (int bx = minBx; bx <= maxBx; bx++)
+                        {
+                            if (!_buckets.TryGetValue(PackKey(bx, bz), out List<int> indices)) continue;
+                            for (int k = 0; k < indices.Count; k++)
+                            {
+                                RoadSegmentEntry seg = _segments[indices[k]];
+                                if (SegmentsIntersect2D(e0, e1, seg.A, seg.B))
+                                {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+                return false;
+            }
+
+            private static bool SegmentsIntersect2D(Vector2 a0, Vector2 a1, Vector2 b0, Vector2 b1)
+            {
+                float c1 = ((a1.x - a0.x) * (b0.y - a0.y)) - ((a1.y - a0.y) * (b0.x - a0.x));
+                float c2 = ((a1.x - a0.x) * (b1.y - a0.y)) - ((a1.y - a0.y) * (b1.x - a0.x));
+                float c3 = ((b1.x - b0.x) * (a0.y - b0.y)) - ((b1.y - b0.y) * (a0.x - b0.x));
+                float c4 = ((b1.x - b0.x) * (a1.y - b0.y)) - ((b1.y - b0.y) * (a1.x - b0.x));
+                return (c1 * c2 < 0f) && (c3 * c4 < 0f);
             }
 
             public bool IsOrientedFootprintClear(
@@ -215,7 +327,7 @@ namespace Quadradinho.Editor
             }
         }
 
-        private sealed class SceneryBatchContext
+        internal sealed class SceneryBatchContext
         {
             public readonly Transform Root;
             public readonly LuandaGeoJsonRoadImporter.MaterialsBundle Mats;
@@ -232,6 +344,7 @@ namespace Quadradinho.Editor
             public int MeshChunkCount;
             public readonly List<(Vector2 center, Quaternion rot, float sizeX, float sizeZ)> PlacedFootprints =
                 new List<(Vector2, Quaternion, float, float)>(2048);
+            public readonly List<Vector2[]> RealBuildingPolygons = new List<Vector2[]>(1024);
 
             public SceneryBatchContext(
                 Transform root,
@@ -319,7 +432,10 @@ namespace Quadradinho.Editor
             ref int meshChunkCount,
             IReadOnlyList<(Vector2 center, float radius)> extraReservedAreas = null,
             IReadOnlyList<LuandaCircuitBoundariesBuilder.GhostRoadSegment> ghostRoads = null,
-            Func<float, float, float> sampleTerrainWorldY = null)
+            Func<float, float, float> sampleTerrainWorldY = null,
+            double originLat = -8.8147,
+            double originLon = 13.2343,
+            float worldScale = 0.40f)
         {
             var blockoutRoot = new GameObject("Luanda_UrbanBlockout");
             blockoutRoot.isStatic = true;
@@ -331,7 +447,7 @@ namespace Quadradinho.Editor
                 MeshChunkCount = meshChunkCount
             };
 
-            var reservedAreas = new List<(Vector2 center, float radius)>(32)
+            var reservedAreas = new List<(Vector2 center, float radius)>(512)
             {
                 (new Vector2(hiaceSpawnPoint.x, hiaceSpawnPoint.z), 20f)
             };
@@ -355,20 +471,30 @@ namespace Quadradinho.Editor
             // 1. Detailed Candongueiro Bus Stop Bays at the 4 canonical Luanda stops
             BuildDetailedBusStops(ctx, stopSnaps);
 
-            // 2. Iconic Luanda Landmarks (Largo 1º de Maio, Largo Lumeji, Mutamba/Baixa, Kinaxixe, São Paulo/Congolenses)
-            BuildLuandaLandmarks(ctx, roads, reservedAreas);
+            // 2. Real OpenStreetMap / Overpass GeoJSON buildings, flat squares/parks, concrete piers & iconic details
+            var occupiedGeoFootprints = new List<LuandaBuildingsGeoJsonBuilder.OccupiedFootprintBounds>(1024);
+            LuandaBuildingsGeoJsonBuilder.GeoBuildingsReport geoReport = LuandaBuildingsGeoJsonBuilder.BuildFromGeoJson(
+                ctx, reservedAreas, occupiedGeoFootprints, originLat, originLon, worldScale);
 
-            // 3. Street Lamps, Tropical Acacia Trees, and Marginal Waterfront Palm Promenade
+            // 3. Remaining non-duplicated landmarks & terminal halls
+            BuildLuandaLandmarks(ctx, roads, reservedAreas, geoReport);
+
+            // 4. Street Lamps, Tropical Acacia Trees, and Marginal Waterfront Palm Promenade
             BuildStreetscapeFurnishingsAndMarginal(ctx, roads, reservedAreas);
 
-            // 4. Stepped Urban City Blockout respecting all roads, landmarks, stops, and Luanda Bay coastline
-            BuildSteppedCityBlockout(ctx, roads, mapBounds, reservedAreas);
+            // 5. Reduced, road-tangent-aligned neighborhood infill respecting all real GeoJSON footprints (+6m)
+            BuildSteppedCityBlockout(ctx, roads, mapBounds, reservedAreas, occupiedGeoFootprints);
 
             int sceneryRoadOverlapCount = CountFootprintOverlaps(ctx);
             ctx.FlushAll();
             meshChunkCount = ctx.MeshChunkCount;
 
-            string scenerySummary = $"[Quadradinho] Kit Modular Urbano gerado: {ctx.BuildingAndLandmarkCount} edifícios/marcos, {ctx.PropCount} elementos urbanos (candeeiros/árvores/paragens), {sceneryRoadOverlapCount} sobreposições edifício/estrada ({ctx.MeshChunkCount} chunks totais).";
+            string scenerySummary =
+                $"[Quadradinho] Kit Modular Urbano gerado: GeoJSON reais={geoReport.RealBuildingsExtruded} edifícios " +
+                $"(recuados={geoReport.RecessedPolygonsCount}, praças/parques={geoReport.PlazasAndParksPlaced}, cais={geoReport.PiersExtruded}, " +
+                $"marcos={geoReport.LandmarkDetailsPlaced}, descartados={geoReport.SkippedGiantOrInvalidCount}, fallbacks={geoReport.EarClipFallbacksCount}) + " +
+                $"{ctx.BuildingAndLandmarkCount} edifícios/marcos totais, {ctx.PropCount} elementos urbanos, " +
+                $"{sceneryRoadOverlapCount} sobreposições edifício/estrada ({ctx.MeshChunkCount} chunks).";
             if (sceneryRoadOverlapCount > 0)
             {
                 Debug.LogError(scenerySummary);
@@ -389,6 +515,13 @@ namespace Quadradinho.Editor
                 if (!ctx.SpatialIndex.IsOrientedFootprintClear(
                     fp.center.x, fp.center.y, fp.rot, fp.sizeX, fp.sizeZ,
                     requiredMarginMeters: 0.05f, out _, out _))
+                {
+                    overlaps++;
+                }
+            }
+            for (int i = 0; i < ctx.RealBuildingPolygons.Count; i++)
+            {
+                if (!ctx.SpatialIndex.IsPolygonClearOfRoads(ctx.RealBuildingPolygons[i], requiredEdgeMargin: 0.01f))
                 {
                     overlaps++;
                 }
@@ -542,11 +675,13 @@ namespace Quadradinho.Editor
         private static void BuildLuandaLandmarks(
             SceneryBatchContext ctx,
             List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
-            List<(Vector2 center, float radius)> reservedAreas)
+            List<(Vector2 center, float radius)> reservedAreas,
+            LuandaBuildingsGeoJsonBuilder.GeoBuildingsReport geoReport)
         {
-            // 1. Largo 1º de Maio Roundabout Monument (Independence Plaza / Obelisk — strict 9-point check!)
-            if (TryComputeNamedRoundabout(roads, "Largo 1º de Maio", out Vector3 maioCenter, out float maioRadius)
-                && maioRadius > 10f)
+            // 1. Largo 1º de Maio / Independência (only spawn roundabout fallback if relation/8259302 was not built from GeoJSON)
+            if (!geoReport.BuiltLargoIndependencia &&
+                TryComputeNamedRoundabout(roads, "Largo 1º de Maio", out Vector3 maioCenter, out float maioRadius) &&
+                maioRadius > 10f)
             {
                 float plinthW = Mathf.Clamp(11.5f, 4.5f, Mathf.Max(4.5f, maioRadius * 0.72f));
                 if (ctx.SpatialIndex.IsOrientedFootprintClear(maioCenter.x, maioCenter.z, Quaternion.identity, plinthW, plinthW, 2.5f, out _, out _))
@@ -572,13 +707,30 @@ namespace Quadradinho.Editor
                 }
             }
 
-            // 3. Recognizable Composite Landmarks of Central Luanda (-4.0m foundations & strict 9-point >= 2.5m clearance)
-            PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(-390f, 270f), sizeX: 28f, sizeZ: 28f, yawDeg: -22f, maxSearch: 140f, AppendFortalezaSaoMiguel);
-            PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(-165f, 218f), sizeX: 28f, sizeZ: 18f, yawDeg: 18f, maxSearch: 140f, AppendBancoNacionalDeAngola);
-            PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(229f, -214f), sizeX: 22f, sizeZ: 28f, yawDeg: 0f, maxSearch: 150f, AppendIgrejaSagradaFamilia);
-            PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(-211f, -191f), sizeX: 30f, sizeZ: 22f, yawDeg: 12f, maxSearch: 160f, AppendAssembleiaNacional);
-            PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(-110f, 160f), sizeX: 22f, sizeZ: 22f, yawDeg: 20f, maxSearch: 140f, AppendTorreVidroBaia);
-            PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(306f, -161f), sizeX: 22f, sizeZ: 22f, yawDeg: 0f, maxSearch: 150f, AppendTorreVidroKinaxixe);
+            // 3. Only place legacy approximate cubes for landmarks NOT already replaced by real GeoJSON buildings
+            bool hasRealGeoBuildings = geoReport.RealBuildingsExtruded > 0;
+            if (!geoReport.BuiltFortalezaSaoMiguel && !hasRealGeoBuildings)
+            {
+                PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(-390f, 270f), sizeX: 28f, sizeZ: 28f, yawDeg: -22f, maxSearch: 140f, AppendFortalezaSaoMiguel);
+            }
+            if (!geoReport.BuiltBna && !hasRealGeoBuildings)
+            {
+                PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(-165f, 218f), sizeX: 28f, sizeZ: 18f, yawDeg: 18f, maxSearch: 140f, AppendBancoNacionalDeAngola);
+            }
+            if (!geoReport.BuiltSagradaFamilia && !hasRealGeoBuildings)
+            {
+                PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(229f, -214f), sizeX: 22f, sizeZ: 28f, yawDeg: 0f, maxSearch: 150f, AppendIgrejaSagradaFamilia);
+            }
+            if (!geoReport.BuiltAssembleiaNacional && !hasRealGeoBuildings)
+            {
+                PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(-211f, -191f), sizeX: 30f, sizeZ: 22f, yawDeg: 12f, maxSearch: 160f, AppendAssembleiaNacional);
+            }
+            if (!hasRealGeoBuildings)
+            {
+                PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(-110f, 160f), sizeX: 22f, sizeZ: 22f, yawDeg: 20f, maxSearch: 140f, AppendTorreVidroBaia);
+                PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(306f, -161f), sizeX: 22f, sizeZ: 22f, yawDeg: 0f, maxSearch: 150f, AppendTorreVidroKinaxixe);
+            }
+
             PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(787f, 161f), sizeX: 22f, sizeZ: 18f, yawDeg: 0f, maxSearch: 160f, AppendMercadoSaoPauloHall);
             PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(1459f, -744f), sizeX: 22f, sizeZ: 18f, yawDeg: 0f, maxSearch: 160f, AppendCongolensesTerminalHall);
         }
@@ -1044,7 +1196,8 @@ namespace Quadradinho.Editor
             SceneryBatchContext ctx,
             List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
             Bounds mapBounds,
-            List<(Vector2 center, float radius)> reservedAreas)
+            List<(Vector2 center, float radius)> reservedAreas,
+            List<LuandaBuildingsGeoJsonBuilder.OccupiedFootprintBounds> occupiedGeoFootprints)
         {
             const float cellSize = 15f;
             float minX = mapBounds.min.x - 30f;
@@ -1078,6 +1231,26 @@ namespace Quadradinho.Editor
                 }
             }
 
+            // Stamp every real GeoJSON building/plaza/park footprint (+6m margin) onto the occupancy grid
+            if (occupiedGeoFootprints != null)
+            {
+                for (int f = 0; f < occupiedGeoFootprints.Count; f++)
+                {
+                    Rect box = occupiedGeoFootprints[f].ExpandedAabb;
+                    int gx0 = Mathf.Clamp(Mathf.FloorToInt((box.xMin - minX) / cellSize), 0, cols - 1);
+                    int gx1 = Mathf.Clamp(Mathf.FloorToInt((box.xMax - minX) / cellSize), 0, cols - 1);
+                    int gz0 = Mathf.Clamp(Mathf.FloorToInt((box.yMin - minZ) / cellSize), 0, rows - 1);
+                    int gz1 = Mathf.Clamp(Mathf.FloorToInt((box.yMax - minZ) / cellSize), 0, rows - 1);
+                    for (int gz = gz0; gz <= gz1; gz++)
+                    {
+                        for (int gx = gx0; gx <= gx1; gx++)
+                        {
+                            roadBlocked[gz * cols + gx] = true;
+                        }
+                    }
+                }
+            }
+
             for (int gx = 1; gx < cols - 1; gx++)
             {
                 for (int gz = 1; gz < rows - 1; gz++)
@@ -1096,18 +1269,26 @@ namespace Quadradinho.Editor
 
                     if (!ctx.Coast.IsFootprintOnDryGround(cx, cz, halfExtent: Mathf.Max(8f, halfExtent))) continue;
                     if (IsInsideReservedArea(cx, cz, halfExtent + 2.0f, reservedAreas)) continue;
+                    if (IsInsideExpandedGeoFootprints(cx, cz, halfExtent, occupiedGeoFootprints)) continue;
+
+                    // Orient every neighborhood infill house along the nearest street tangent
+                    Quaternion boxRot = ctx.SpatialIndex.TryGetNearestRoadTangent(cx, cz, out Vector2 tangentXZ)
+                        ? Quaternion.LookRotation(new Vector3(tangentXZ.x, 0f, tangentXZ.y), Vector3.up)
+                        : Quaternion.identity;
+
                     if (!ctx.SpatialIndex.IsOrientedFootprintClear(
-                        cx, cz, Quaternion.identity, widthX, widthZ,
+                        cx, cz, boxRot, widthX, widthZ,
                         requiredMarginMeters: 2.5f, out _, out _, extraMainAvenueMargin: 1.0f))
                     {
                         continue;
                     }
 
-                    float distFromMutamba = Mathf.Sqrt(cx * cx + cz * cz);
-                    bool isDowntownTower = distFromMutamba < 260f && (hash % 5 == 0);
-                    float height = isDowntownTower
-                        ? 18f + (hash % 18)
-                        : 5.5f + (hash % 10);
+                    // Keep generic infill strictly low-rise so real GeoJSON towers and landmarks dominate the skyline:
+                    // 4-7m along Ilha de Luanda beachfront; 5-11m across outer bairros.
+                    bool onIlhaDeLuanda = LuandaCoastlineAndHorizonBuilder.MainlandSignedLandDistance(cx, cz) < 12f;
+                    float height = onIlhaDeLuanda
+                        ? 4.0f + ((hash % 31) * 0.1f)
+                        : 5.0f + ((hash % 61) * 0.1f);
 
                     bool useWarm = (hash % 2) == 0;
                     Material mat = useWarm ? ctx.Mats.BuildingWarm : ctx.Mats.BuildingConcrete;
@@ -1116,10 +1297,10 @@ namespace Quadradinho.Editor
                     // Anchor building to real terrain elevation and extend foundation -3.0m below ground on hills
                     float baseY = ctx.SampleTerrainY(cx, cz);
                     const float foundationDepth = 3.0f;
-                    ctx.PlacedFootprints.Add((new Vector2(cx, cz), Quaternion.identity, widthX, widthZ));
+                    ctx.PlacedFootprints.Add((new Vector2(cx, cz), boxRot, widthX, widthZ));
                     ctx.AddBox(
                         new Vector3(cx, baseY + (height - foundationDepth) * 0.5f, cz),
-                        Quaternion.identity,
+                        boxRot,
                         new Vector3(widthX, height + foundationDepth, widthZ),
                         mat,
                         prefix,
@@ -1127,21 +1308,28 @@ namespace Quadradinho.Editor
                         mapWallFacade: true,
                         visibleBaseWorldY: baseY);
 
-                    if (isDowntownTower)
-                    {
-                        float crownH = 2.6f + (hash % 3);
-                        ctx.AddBox(
-                            new Vector3(cx, baseY + height + crownH * 0.5f, cz),
-                            Quaternion.identity,
-                            new Vector3(widthX * 0.65f, crownH, widthZ * 0.65f),
-                            ctx.Mats.BodyWhite,
-                            "TowerCrown",
-                            withCollider: false);
-                    }
-
                     ctx.BuildingAndLandmarkCount++;
                 }
             }
+        }
+
+        private static bool IsInsideExpandedGeoFootprints(
+            float cx,
+            float cz,
+            float halfExtent,
+            List<LuandaBuildingsGeoJsonBuilder.OccupiedFootprintBounds> footprints)
+        {
+            if (footprints == null || footprints.Count == 0) return false;
+            for (int i = 0; i < footprints.Count; i++)
+            {
+                Rect r = footprints[i].ExpandedAabb;
+                if (cx + halfExtent >= r.xMin && cx - halfExtent <= r.xMax &&
+                    cz + halfExtent >= r.yMin && cz - halfExtent <= r.yMax)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         private static bool IsInsideReservedArea(float x, float z, float clearance, List<(Vector2 center, float radius)> reservedAreas)
