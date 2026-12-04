@@ -122,5 +122,147 @@ namespace Quadradinho.Economy.Tests
 
             Assert.That(heavyAccel.InstantLitersPer100Km, Is.InRange(0.0, 35.0));
         }
+
+        [Test]
+        public void StepConsumption_Uphill7PercentFullLoad_ConsumesSubstantiallyMoreThanFlatEmpty()
+        {
+            FuelStepResult flatEmpty = FuelConsumptionCalculator.StepConsumption(
+                FuelType.Diesel,
+                baseUrbanLitersPer100Km: 11.5,
+                idleLitersPerHour: 0.85,
+                acExtraLitersPerHour: 0.65,
+                speedKmh: 40.0,
+                throttleInput01: 0.65,
+                engineRpmNormalized01: 0.55,
+                passengerFillRatio01: 0.0,
+                isAcRunning: false,
+                deltaTimeSeconds: 60.0,
+                roadGrade: 0.0,
+                massRatio: 1.0,
+                surfaceRollingResistanceMultiplier: 1.0);
+
+            FuelStepResult uphillFull = FuelConsumptionCalculator.StepConsumption(
+                FuelType.Diesel,
+                baseUrbanLitersPer100Km: 11.5,
+                idleLitersPerHour: 0.85,
+                acExtraLitersPerHour: 0.65,
+                speedKmh: 40.0,
+                throttleInput01: 1.0,
+                engineRpmNormalized01: 0.75,
+                passengerFillRatio01: 1.0,
+                isAcRunning: false,
+                deltaTimeSeconds: 60.0,
+                roadGrade: 0.07,
+                massRatio: 3255.0 / 2130.0,
+                surfaceRollingResistanceMultiplier: 1.0);
+
+            Assert.That(uphillFull.LitersConsumed, Is.GreaterThan(flatEmpty.LitersConsumed * 1.45));
+        }
+
+        [Test]
+        public void StepConsumption_DownhillOffThrottle_ActivatesFuelCutoff()
+        {
+            FuelStepResult flatCoasting = FuelConsumptionCalculator.StepConsumption(
+                FuelType.Diesel,
+                baseUrbanLitersPer100Km: 11.5,
+                idleLitersPerHour: 0.85,
+                acExtraLitersPerHour: 0.65,
+                speedKmh: 50.0,
+                throttleInput01: 0.0,
+                engineRpmNormalized01: 0.25,
+                passengerFillRatio01: 0.5,
+                isAcRunning: false,
+                deltaTimeSeconds: 60.0,
+                roadGrade: 0.0,
+                massRatio: 1.25,
+                surfaceRollingResistanceMultiplier: 1.0);
+
+            FuelStepResult downhillCutoff = FuelConsumptionCalculator.StepConsumption(
+                FuelType.Diesel,
+                baseUrbanLitersPer100Km: 11.5,
+                idleLitersPerHour: 0.85,
+                acExtraLitersPerHour: 0.65,
+                speedKmh: 50.0,
+                throttleInput01: 0.0,
+                engineRpmNormalized01: 0.25,
+                passengerFillRatio01: 0.5,
+                isAcRunning: false,
+                deltaTimeSeconds: 60.0,
+                roadGrade: -0.06,
+                massRatio: 1.25,
+                surfaceRollingResistanceMultiplier: 1.0);
+
+            Assert.That(downhillCutoff.LitersConsumed, Is.LessThan(flatCoasting.LitersConsumed * 0.25));
+        }
+
+        [Test]
+        public void StepConsumption_PreservesLuanda2026DieselVsPetrolCostAndDegradedSurfacePenalty()
+        {
+            FuelStepResult dieselAsphalt = FuelConsumptionCalculator.StepConsumption(
+                FuelType.Diesel,
+                11.5,
+                0.85,
+                0.65,
+                speedKmh: 45.0,
+                throttleInput01: 0.50,
+                engineRpmNormalized01: 0.50,
+                passengerFillRatio01: 0.5,
+                isAcRunning: false,
+                deltaTimeSeconds: 600.0,
+                roadGrade: 0.0,
+                massRatio: 1.0,
+                surfaceRollingResistanceMultiplier: 1.0);
+
+            FuelStepResult dieselDirt = FuelConsumptionCalculator.StepConsumption(
+                FuelType.Diesel,
+                11.5,
+                0.85,
+                0.65,
+                speedKmh: 45.0,
+                throttleInput01: 0.50,
+                engineRpmNormalized01: 0.50,
+                passengerFillRatio01: 0.5,
+                isAcRunning: false,
+                deltaTimeSeconds: 600.0,
+                roadGrade: 0.0,
+                massRatio: 1.0,
+                surfaceRollingResistanceMultiplier: FuelConsumptionCalculator.DegradedSurfaceConsumptionMultiplier);
+
+            FuelStepResult petrolAsphalt = FuelConsumptionCalculator.StepConsumption(
+                FuelType.Petrol,
+                14.5,
+                1.20,
+                0.70,
+                speedKmh: 45.0,
+                throttleInput01: 0.50,
+                engineRpmNormalized01: 0.50,
+                passengerFillRatio01: 0.5,
+                isAcRunning: false,
+                deltaTimeSeconds: 600.0,
+                roadGrade: 0.0,
+                massRatio: 1.0,
+                surfaceRollingResistanceMultiplier: 1.0);
+
+            Assert.That(dieselDirt.LitersConsumed, Is.GreaterThan(dieselAsphalt.LitersConsumed * 1.09));
+            Assert.That(petrolAsphalt.LitersConsumed, Is.GreaterThan(dieselAsphalt.LitersConsumed));
+            Assert.That(dieselAsphalt.CostDeltaKz, Is.GreaterThan(petrolAsphalt.CostDeltaKz));
+        }
+
+        [Test]
+        public void VehicleSpecSO_DefaultH200WeightsAndComShift_Match2130To3255KgRange()
+        {
+            var spec = ScriptableObject.CreateInstance<VehicleSpecSO>();
+            spec.passengerCapacity = 15;
+
+            Assert.That(spec.ComputeTotalMassKg(0), Is.EqualTo(2130f).Within(0.5f));
+            Assert.That(spec.ComputeTotalMassKg(15), Is.EqualTo(3255f).Within(0.5f));
+
+            Vector3 emptyCom = spec.ComputeCenterOfMassOffset(0);
+            Vector3 fullCom = spec.ComputeCenterOfMassOffset(15);
+            Assert.That(fullCom.y, Is.GreaterThan(emptyCom.y));
+            Assert.That(fullCom.z, Is.LessThan(emptyCom.z));
+
+            Object.DestroyImmediate(spec);
+        }
     }
 }

@@ -230,6 +230,8 @@ namespace Quadradinho.Editor
             public int BuildingAndLandmarkCount;
             public int PropCount;
             public int MeshChunkCount;
+            public readonly List<(Vector2 center, Quaternion rot, float sizeX, float sizeZ)> PlacedFootprints =
+                new List<(Vector2, Quaternion, float, float)>(2048);
 
             public SceneryBatchContext(
                 Transform root,
@@ -362,11 +364,36 @@ namespace Quadradinho.Editor
             // 4. Stepped Urban City Blockout respecting all roads, landmarks, stops, and Luanda Bay coastline
             BuildSteppedCityBlockout(ctx, roads, mapBounds, reservedAreas);
 
+            int sceneryRoadOverlapCount = CountFootprintOverlaps(ctx);
             ctx.FlushAll();
             meshChunkCount = ctx.MeshChunkCount;
 
-            Debug.Log($"[Quadradinho] Kit Modular Urbano gerado: {ctx.BuildingAndLandmarkCount} edifícios/marcos, {ctx.PropCount} elementos urbanos (candeeiros/árvores/paragens), {ctx.MeshChunkCount} chunks totais.");
+            string scenerySummary = $"[Quadradinho] Kit Modular Urbano gerado: {ctx.BuildingAndLandmarkCount} edifícios/marcos, {ctx.PropCount} elementos urbanos (candeeiros/árvores/paragens), {sceneryRoadOverlapCount} sobreposições edifício/estrada ({ctx.MeshChunkCount} chunks totais).";
+            if (sceneryRoadOverlapCount > 0)
+            {
+                Debug.LogError(scenerySummary);
+            }
+            else
+            {
+                Debug.Log(scenerySummary);
+            }
             return ctx.BuildingAndLandmarkCount;
+        }
+
+        private static int CountFootprintOverlaps(SceneryBatchContext ctx)
+        {
+            int overlaps = 0;
+            for (int i = 0; i < ctx.PlacedFootprints.Count; i++)
+            {
+                var fp = ctx.PlacedFootprints[i];
+                if (!ctx.SpatialIndex.IsOrientedFootprintClear(
+                    fp.center.x, fp.center.y, fp.rot, fp.sizeX, fp.sizeZ,
+                    requiredMarginMeters: 0.05f, out _, out _))
+                {
+                    overlaps++;
+                }
+            }
+            return overlaps;
         }
 
         private static void BuildDetailedBusStops(
@@ -652,6 +679,7 @@ namespace Quadradinho.Editor
 
             float halfExtent = 0.5f * Mathf.Sqrt(sizeX * sizeX + sizeZ * sizeZ);
             reservedAreas.Add((resolvedXZ, halfExtent + 6f));
+            ctx.PlacedFootprints.Add((resolvedXZ, rot, sizeX, sizeZ));
             Vector3 c = new Vector3(resolvedXZ.x, ctx.SampleTerrainY(resolvedXZ.x, resolvedXZ.y), resolvedXZ.y);
             builder(ctx, c, rot);
             ctx.BuildingAndLandmarkCount++;
@@ -931,8 +959,10 @@ namespace Quadradinho.Editor
                             float clearance = ctx.SpatialIndex.ComputeNearestEdgeClearance(cand.x, cand.z);
                             if (clearance < 0.90f) continue;
 
-                            Vector3 seaProbe = cand + outNormal * 20f;
-                            bool isOceanFacingSide = ctx.Coast.IsPointInBayWater(seaProbe.x, seaProbe.z, inwardLandMarginMeters: 2f);
+                            Vector3 seaProbeNear = cand + outNormal * 20f;
+                            Vector3 seaProbeCoastal = cand + outNormal * 34f;
+                            bool isOceanFacingSide = ctx.Coast.IsPointInBayWater(seaProbeNear.x, seaProbeNear.z, inwardLandMarginMeters: 2f)
+                                || ctx.Coast.IsPointInBayWater(seaProbeCoastal.x, seaProbeCoastal.z, inwardLandMarginMeters: 0f);
                             Quaternion inwardRot = Quaternion.LookRotation(-outNormal, Vector3.up);
 
                             if (isOceanFacingSide && clearance >= 1.15f)
@@ -940,12 +970,14 @@ namespace Quadradinho.Editor
                                 Vector3 promCenter = roadPt + outNormal * (road.WidthMeters * 0.5f + 2.1f);
                                 Vector3 pAhead = promCenter + fwd * 6.5f;
                                 Vector3 pBehind = promCenter - fwd * 6.5f;
-                                if (ctx.SpatialIndex.ComputeNearestEdgeClearance(pAhead.x, pAhead.z) >= 0.95f &&
+                                Vector3 seawallCenter = promCenter + outNormal * 1.55f;
+                                if (ctx.SpatialIndex.ComputeNearestEdgeClearance(promCenter.x, promCenter.z) >= 1.25f &&
+                                    ctx.SpatialIndex.ComputeNearestEdgeClearance(seawallCenter.x, seawallCenter.z) >= 1.50f &&
+                                    ctx.SpatialIndex.ComputeNearestEdgeClearance(pAhead.x, pAhead.z) >= 0.95f &&
                                     ctx.SpatialIndex.ComputeNearestEdgeClearance(pBehind.x, pBehind.z) >= 0.95f)
                                 {
                                     float promY = roadPt.y;
                                     ctx.AddBox(new Vector3(promCenter.x, promY - 0.72f, promCenter.z), slopeForward, new Vector3(3.4f, 1.56f, 14.5f), ctx.Mats.Sidewalk, "MarginalPromenade", false);
-                                    Vector3 seawallCenter = promCenter + outNormal * 1.55f;
                                     ctx.AddBox(new Vector3(seawallCenter.x, promY - 0.55f, seawallCenter.z), slopeForward, new Vector3(0.42f, 1.95f, 14.5f), ctx.Mats.Curb, "MarginalSeawall", true);
                                     AppendPalmTree(ctx, new Vector3(promCenter.x + fwd.x * 4.5f + outNormal.x * 0.45f, promY + 0.05f, promCenter.z + fwd.z * 4.5f + outNormal.z * 0.45f), lookForward, height: 7.6f + ((propIdx + r) % 3) * 0.9f);
                                     ctx.PropCount++;
@@ -1084,6 +1116,7 @@ namespace Quadradinho.Editor
                     // Anchor building to real terrain elevation and extend foundation -3.0m below ground on hills
                     float baseY = ctx.SampleTerrainY(cx, cz);
                     const float foundationDepth = 3.0f;
+                    ctx.PlacedFootprints.Add((new Vector2(cx, cz), Quaternion.identity, widthX, widthZ));
                     ctx.AddBox(
                         new Vector3(cx, baseY + (height - foundationDepth) * 0.5f, cz),
                         Quaternion.identity,

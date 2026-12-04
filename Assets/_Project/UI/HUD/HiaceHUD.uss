@@ -477,6 +477,34 @@
     border-radius: 4px;
 }
 
+.speed-footer-row {
+    width: 100%;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 2px;
+}
+
+.grade-badge {
+    font-size: 12px;
+    -unity-font-style: bold;
+    color: var(--color-text-secondary);
+    background-color: rgba(255, 255, 255, 0.08);
+    border-radius: var(--radius-sm);
+    padding: 1px 7px;
+    margin-left: 8px;
+}
+
+.grade-badge--up {
+    color: var(--color-amber);
+    background-color: rgba(245, 158, 11, 0.18);
+}
+
+.grade-badge--down {
+    color: var(--color-luanda-blue-bright);
+    background-color: rgba(33, 150, 243, 0.18);
+}
+
 .controls-hint {
     font-size: 13px;
     color: var(--color-text-secondary);

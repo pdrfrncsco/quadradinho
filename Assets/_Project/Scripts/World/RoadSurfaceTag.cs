@@ -1,3 +1,4 @@
+using Quadradinho.Core;
 using UnityEngine;
 
 namespace Quadradinho.World
@@ -17,8 +18,9 @@ namespace Quadradinho.World
     /// Lightweight surface metadata attached to road meshes/colliders so vehicle suspension and
     /// wear models can differentiate paved avenues from Luanda dirt/unpaved streets.
     /// </summary>
-    public sealed class RoadSurfaceTag : MonoBehaviour
+    public sealed class RoadSurfaceTag : MonoBehaviour, IRoadSurfaceInfo
     {
+        public const float DegradedRollingResistanceMultiplier = 1.12f;
         [SerializeField]
         private RoadSurfaceKind surfaceKind = RoadSurfaceKind.Asphalt;
 
@@ -44,6 +46,8 @@ namespace Quadradinho.World
         public int CombinedSegmentCount => combinedSegmentCount;
         public float SuspensionWearMultiplier => suspensionWearMultiplier;
         public bool IsUnpavedOrDirt => surfaceKind != RoadSurfaceKind.Asphalt;
+        public bool IsDegradedOrUnpaved => IsUnpavedOrDirt;
+        public float RollingResistanceMultiplier => IsUnpavedOrDirt ? DegradedRollingResistanceMultiplier : 1.0f;
 
         public void Configure(
             RoadSurfaceKind kind,

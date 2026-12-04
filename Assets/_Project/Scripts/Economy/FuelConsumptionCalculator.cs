@@ -40,6 +40,12 @@ namespace Quadradinho.Economy
         public const double NominalPassengerRatio = 0.5;
         public const double MinSpeedForLitersPer100Km = 5.0;
         public const double MaxInstantLitersPer100Km = 35.0;
+        public const double MinSpeedForFuelCutoffKmh = 3.0;
+        public const double DownhillCutoffGradeThreshold = -0.015;
+        public const double DownhillCutoffThrottleThreshold = 0.05;
+        public const double DownhillFuelCutoffMultiplier = 0.15;
+        public const double DegradedSurfaceConsumptionMultiplier = 1.12;
+        public const double MaxReliefAndSurfaceMultiplier = 2.25;
 
         public static FuelStepResult StepConsumption(
             FuelType fuelType,
@@ -53,6 +59,37 @@ namespace Quadradinho.Economy
             bool isAcRunning,
             double deltaTimeSeconds)
         {
+            return StepConsumption(
+                fuelType,
+                baseUrbanLitersPer100Km,
+                idleLitersPerHour,
+                acExtraLitersPerHour,
+                speedKmh,
+                throttleInput01,
+                engineRpmNormalized01,
+                passengerFillRatio01,
+                isAcRunning,
+                deltaTimeSeconds,
+                roadGrade: 0.0,
+                massRatio: 1.0,
+                surfaceRollingResistanceMultiplier: 1.0);
+        }
+
+        public static FuelStepResult StepConsumption(
+            FuelType fuelType,
+            double baseUrbanLitersPer100Km,
+            double idleLitersPerHour,
+            double acExtraLitersPerHour,
+            double speedKmh,
+            double throttleInput01,
+            double engineRpmNormalized01,
+            double passengerFillRatio01,
+            bool isAcRunning,
+            double deltaTimeSeconds,
+            double roadGrade,
+            double massRatio = 1.0,
+            double surfaceRollingResistanceMultiplier = 1.0)
+        {
             if (deltaTimeSeconds <= 0.0)
             {
                 return new FuelStepResult(0.0, 0.0, 0.0, 0m);
@@ -65,24 +102,36 @@ namespace Quadradinho.Economy
 
             double deltaHours = deltaTimeSeconds / 3600.0;
             double distanceDeltaKm = clampedSpeed * deltaHours;
+            bool fuelCutoffActive = IsDownhillFuelCutoff(roadGrade, clampedThrottle, clampedSpeed);
 
             // Idle consumption occurs whenever the engine is running, plus optional AC compressor load.
+            // On downhill injector cut-off, engine fueling drops to ~0.15x idle pilot rate.
             double idleLiters = Math.Max(0.0, idleLitersPerHour) * deltaHours;
+            if (fuelCutoffActive)
+            {
+                idleLiters *= DownhillFuelCutoffMultiplier;
+            }
             double acLiters = isAcRunning ? Math.Max(0.0, acExtraLitersPerHour) * deltaHours : 0.0;
 
             double distanceLiters = 0.0;
             if (distanceDeltaKm > 1e-7)
             {
-                // Blend throttle and RPM so coasting cuts fuel injectors (near idle) while
+                // Blend throttle and RPM so coasting cuts fuel injectors while
                 // full throttle at high RPM / heavy load burns above the nominal urban average.
                 double loadSignal = (clampedThrottle * 0.65) + (clampedRpm * 0.35);
                 // Calibrated so loadSignal ~= 0.45 and 50% passenger load gives multiplier == 1.0x.
-                double loadMultiplier = clampedThrottle <= 0.02
+                double baseLoadMultiplier = clampedThrottle <= 0.02
                     ? 0.12
                     : 0.72 + ((loadSignal / NominalUrbanLoad) * 0.24) + ((clampedPassengers - NominalPassengerRatio) * 0.12);
 
-                loadMultiplier = Math.Max(0.10, Math.Min(1.85, loadMultiplier));
-                distanceLiters = (distanceDeltaKm / 100.0) * Math.Max(0.0, baseUrbanLitersPer100Km) * loadMultiplier;
+                baseLoadMultiplier = Math.Max(0.10, Math.Min(1.85, baseLoadMultiplier));
+
+                double reliefAndSurfaceMultiplier = fuelCutoffActive
+                    ? DownhillFuelCutoffMultiplier
+                    : ComputeSlopeAndLoadMultiplier(roadGrade, clampedThrottle, massRatio, surfaceRollingResistanceMultiplier);
+
+                double effectiveMultiplier = baseLoadMultiplier * reliefAndSurfaceMultiplier;
+                distanceLiters = (distanceDeltaKm / 100.0) * Math.Max(0.0, baseUrbanLitersPer100Km) * effectiveMultiplier;
             }
 
             double totalLiters = idleLiters + acLiters + distanceLiters;
@@ -95,6 +144,57 @@ namespace Quadradinho.Economy
             decimal costDeltaKz = (decimal)totalLiters * pricePerLiter;
 
             return new FuelStepResult(distanceDeltaKm, totalLiters, instantL100Km, costDeltaKz, instantLitersPerHour);
+        }
+
+        public static bool IsDownhillFuelCutoff(double roadGrade, double throttleInput01, double speedKmh)
+        {
+            return speedKmh >= MinSpeedForFuelCutoffKmh
+                && roadGrade < DownhillCutoffGradeThreshold
+                && Clamp01(throttleInput01) < DownhillCutoffThrottleThreshold;
+        }
+
+        /// <summary>
+        /// Computes the road grade, dynamic mass ratio, and road surface rolling-resistance multiplier.
+        /// Neutral flat asphalt at massRatio=1.0 returns 1.0x; a +7% to +8% uphill with 15 pax at full throttle
+        /// yields +66% to +78% (incl. mass rolling effect); unpaved/dirt roads add +12%.
+        /// </summary>
+        public static double ComputeSlopeAndLoadMultiplier(
+            double roadGrade,
+            double throttleInput01,
+            double massRatio,
+            double surfaceRollingResistanceMultiplier = 1.0)
+        {
+            double clampedGrade = Math.Max(-0.12, Math.Min(0.15, roadGrade));
+            double clampedThrottle = Clamp01(throttleInput01);
+            double clampedMass = Math.Max(0.80, Math.Min(1.85, massRatio));
+            double clampedSurface = Math.Max(0.85, Math.Min(1.60, surfaceRollingResistanceMultiplier));
+
+            double massRollingFactor = 1.0 + ((clampedMass - 1.0) * 0.14);
+
+            double slopeFactor;
+            if (clampedGrade > 0.01)
+            {
+                double climbSensitivity = (4.5 + (3.2 * clampedMass)) * (0.45 + (0.55 * clampedThrottle));
+                slopeFactor = 1.0 + (clampedGrade * climbSensitivity);
+            }
+            else if (clampedGrade < DownhillCutoffGradeThreshold)
+            {
+                slopeFactor = clampedThrottle < DownhillCutoffThrottleThreshold
+                    ? DownhillFuelCutoffMultiplier
+                    : Math.Max(0.68, 1.0 + (clampedGrade * 2.4));
+            }
+            else
+            {
+                slopeFactor = 1.0 + Math.Max(-0.04, clampedGrade * 3.0);
+            }
+
+            if (clampedGrade < DownhillCutoffGradeThreshold && clampedThrottle < DownhillCutoffThrottleThreshold)
+            {
+                return DownhillFuelCutoffMultiplier;
+            }
+
+            double combined = slopeFactor * massRollingFactor * clampedSurface;
+            return Math.Max(DownhillFuelCutoffMultiplier, Math.Min(MaxReliefAndSurfaceMultiplier, combined));
         }
 
         public static double ComputeNominalLitersForDistance(double baseUrbanLitersPer100Km, double distanceKm)

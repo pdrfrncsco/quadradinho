@@ -42,9 +42,16 @@ namespace Quadradinho.Vehicles
 
         [Header("Massa & Geometria H200")]
         [Min(1000f)]
-        public float emptyCurbMassKg = 1980f;
+        public float curbWeightKg = 2130f;
         [Min(40f)]
-        public float passengerUnitMassKg = 72f;
+        public float averagePassengerWeightKg = 75f;
+        [Tooltip("Deslocamento total do Centro de Massa entre 0 passageiros e lotação máxima.")]
+        public Vector3 fullLoadCenterOfMassShift = new Vector3(0f, 0.08f, -0.18f);
+
+        [HideInInspector, Min(1000f)]
+        public float emptyCurbMassKg = 1985f;
+        [HideInInspector, Min(40f)]
+        public float passengerUnitMassKg = 75f;
         public Vector3 centerOfMassOffset = new Vector3(0f, -0.48f, 0.12f);
         [Min(0f)]
         public float antiRollStiffness = 18500f;
@@ -61,13 +68,24 @@ namespace Quadradinho.Vehicles
         [Min(3000f)]
         public float redlineRpm = 4400f;
         [Min(80f)]
-        public float peakEngineTorqueNm = 280f;
+        public float peakTorqueNm = 300f;
+        [HideInInspector, Min(80f)]
+        public float peakEngineTorqueNm = 300f;
         public AnimationCurve normalizedTorqueCurve = new AnimationCurve(
-            new Keyframe(0.00f, 0.52f),
-            new Keyframe(0.22f, 0.88f),
-            new Keyframe(0.45f, 1.00f),
-            new Keyframe(0.75f, 0.84f),
-            new Keyframe(1.00f, 0.58f));
+            new Keyframe(0.00f, 0.72f),
+            new Keyframe(0.18f, 0.96f),
+            new Keyframe(0.38f, 1.00f),
+            new Keyframe(0.72f, 0.82f),
+            new Keyframe(1.00f, 0.52f));
+        public AnimationCurve torqueBySpeedRatio = new AnimationCurve(
+            new Keyframe(0.00f, 1.00f),
+            new Keyframe(0.20f, 1.02f),
+            new Keyframe(0.37f, 0.96f),
+            new Keyframe(0.65f, 0.78f),
+            new Keyframe(0.90f, 0.56f),
+            new Keyframe(1.00f, 0.42f));
+        [Range(0f, 1.5f)]
+        public float hillAssistFactor = 0.85f;
 
         public float[] forwardGearRatios = { 4.31f, 2.33f, 1.44f, 1.00f, 0.83f };
         public float reverseGearRatio = 4.22f;
@@ -93,20 +111,66 @@ namespace Quadradinho.Vehicles
         [Min(500f)]
         public float handbrakeRearTorqueNm = 3600f;
 
-        public float EvaluateEngineTorqueNm(float rpm)
+        public float ResolveCurbWeightKg()
+        {
+            if (Mathf.Approximately(curbWeightKg, 2130f) && !Mathf.Approximately(emptyCurbMassKg, 1985f))
+            {
+                return Mathf.Max(1000f, emptyCurbMassKg + 145f);
+            }
+
+            return curbWeightKg > 0f ? curbWeightKg : Mathf.Max(1000f, emptyCurbMassKg + 145f);
+        }
+
+        public float ResolvePassengerWeightKg()
+        {
+            if (Mathf.Approximately(averagePassengerWeightKg, 75f) && !Mathf.Approximately(passengerUnitMassKg, 75f))
+            {
+                return Mathf.Max(40f, passengerUnitMassKg);
+            }
+
+            return averagePassengerWeightKg > 0f ? averagePassengerWeightKg : Mathf.Max(40f, passengerUnitMassKg);
+        }
+
+        public float ResolvePeakTorqueNm()
+        {
+            if (Mathf.Approximately(peakTorqueNm, 300f) && !Mathf.Approximately(peakEngineTorqueNm, 300f))
+            {
+                return Mathf.Max(80f, peakEngineTorqueNm);
+            }
+
+            return peakTorqueNm > 0f ? peakTorqueNm : Mathf.Max(80f, peakEngineTorqueNm);
+        }
+
+        public float EvaluateEngineTorqueNm(float rpm, float forwardSpeedRatio01 = 0f)
         {
             float normalizedRpm = Mathf.InverseLerp(idleRpm, redlineRpm, rpm);
-            float factor = normalizedTorqueCurve != null && normalizedTorqueCurve.length > 0
+            float rpmFactor = normalizedTorqueCurve != null && normalizedTorqueCurve.length > 0
                 ? Mathf.Max(0.2f, normalizedTorqueCurve.Evaluate(normalizedRpm))
                 : 0.85f;
-            return peakEngineTorqueNm * factor;
+            float speedFactor = torqueBySpeedRatio != null && torqueBySpeedRatio.length > 0
+                ? Mathf.Max(0.30f, torqueBySpeedRatio.Evaluate(Mathf.Clamp01(forwardSpeedRatio01)))
+                : 1.0f;
+            return ResolvePeakTorqueNm() * rpmFactor * speedFactor;
         }
 
         public float ComputeTotalMassKg(int passengerCount)
         {
             int clampedPassengers = Mathf.Clamp(passengerCount, 0, passengerCapacity);
-            // Includes driver + cobrador (~145 kg) plus seated passengers.
-            return emptyCurbMassKg + 145f + (clampedPassengers * passengerUnitMassKg);
+            return ResolveCurbWeightKg() + (clampedPassengers * ResolvePassengerWeightKg());
+        }
+
+        public float ComputeMassRatio(int passengerCount)
+        {
+            float curbKg = Mathf.Max(1000f, ResolveCurbWeightKg());
+            return ComputeTotalMassKg(passengerCount) / curbKg;
+        }
+
+        public Vector3 ComputeCenterOfMassOffset(int passengerCount)
+        {
+            float fillRatio = passengerCapacity > 0
+                ? Mathf.Clamp01((float)Mathf.Clamp(passengerCount, 0, passengerCapacity) / passengerCapacity)
+                : 0f;
+            return centerOfMassOffset + (fullLoadCenterOfMassShift * fillRatio);
         }
 
         public decimal GetFuelPricePerLiterKz()

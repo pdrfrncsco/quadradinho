@@ -98,6 +98,13 @@ namespace Quadradinho.Editor
             return panelSettings;
         }
 
+        public static void SyncH200VehicleSpecAssets()
+        {
+            CreateOrUpdate2KdSpec();
+            CreateOrUpdate2TrSpec();
+            AssetDatabase.SaveAssets();
+        }
+
         private static VehicleSpecSO CreateOrUpdate2KdSpec()
         {
             VehicleSpecSO spec = LoadOrCreateAsset<VehicleSpecSO>(Spec2KdPath);
@@ -115,8 +122,11 @@ namespace Quadradinho.Editor
             spec.acExtraConsumptionLitersPerHour = 0.65f;
             spec.tankCapacityLiters = 70f;
 
-            spec.emptyCurbMassKg = 1980f;
-            spec.passengerUnitMassKg = 72f;
+            spec.curbWeightKg = 2130f;
+            spec.averagePassengerWeightKg = 75f;
+            spec.fullLoadCenterOfMassShift = new Vector3(0f, 0.08f, -0.18f);
+            spec.emptyCurbMassKg = 1985f;
+            spec.passengerUnitMassKg = 75f;
             spec.centerOfMassOffset = new Vector3(0f, -0.48f, 0.12f);
             spec.antiRollStiffness = 18500f;
             spec.aerodynamicDrag = 0.018f;
@@ -125,13 +135,22 @@ namespace Quadradinho.Editor
             spec.idleRpm = 750f;
             spec.maxPowerRpm = 3400f;
             spec.redlineRpm = 4400f;
-            spec.peakEngineTorqueNm = 280f;
+            spec.peakTorqueNm = 300f;
+            spec.peakEngineTorqueNm = 300f;
             spec.normalizedTorqueCurve = new AnimationCurve(
-                new Keyframe(0.00f, 0.55f),
-                new Keyframe(0.20f, 0.92f),
-                new Keyframe(0.42f, 1.00f),
-                new Keyframe(0.75f, 0.82f),
-                new Keyframe(1.00f, 0.55f));
+                new Keyframe(0.00f, 0.72f),
+                new Keyframe(0.18f, 0.96f),
+                new Keyframe(0.38f, 1.00f),
+                new Keyframe(0.72f, 0.82f),
+                new Keyframe(1.00f, 0.52f));
+            spec.torqueBySpeedRatio = new AnimationCurve(
+                new Keyframe(0.00f, 1.00f),
+                new Keyframe(0.20f, 1.02f),
+                new Keyframe(0.37f, 0.96f),
+                new Keyframe(0.65f, 0.78f),
+                new Keyframe(0.90f, 0.56f),
+                new Keyframe(1.00f, 0.42f));
+            spec.hillAssistFactor = 0.85f;
             spec.forwardGearRatios = new[] { 4.31f, 2.33f, 1.44f, 1.00f, 0.83f };
             spec.reverseGearRatio = 4.22f;
             spec.finalDriveRatio = 4.10f;
@@ -167,8 +186,11 @@ namespace Quadradinho.Editor
             spec.acExtraConsumptionLitersPerHour = 0.70f;
             spec.tankCapacityLiters = 70f;
 
+            spec.curbWeightKg = 2065f;
+            spec.averagePassengerWeightKg = 75f;
+            spec.fullLoadCenterOfMassShift = new Vector3(0f, 0.08f, -0.18f);
             spec.emptyCurbMassKg = 1920f;
-            spec.passengerUnitMassKg = 72f;
+            spec.passengerUnitMassKg = 75f;
             spec.centerOfMassOffset = new Vector3(0f, -0.48f, 0.12f);
             spec.antiRollStiffness = 18500f;
             spec.aerodynamicDrag = 0.018f;
@@ -177,13 +199,22 @@ namespace Quadradinho.Editor
             spec.idleRpm = 750f;
             spec.maxPowerRpm = 4800f;
             spec.redlineRpm = 5600f;
-            spec.peakEngineTorqueNm = 241f;
+            spec.peakTorqueNm = 246f;
+            spec.peakEngineTorqueNm = 246f;
             spec.normalizedTorqueCurve = new AnimationCurve(
                 new Keyframe(0.00f, 0.48f),
-                new Keyframe(0.30f, 0.78f),
+                new Keyframe(0.30f, 0.74f),
                 new Keyframe(0.62f, 1.00f),
-                new Keyframe(0.86f, 0.94f),
-                new Keyframe(1.00f, 0.72f));
+                new Keyframe(0.86f, 0.95f),
+                new Keyframe(1.00f, 0.78f));
+            spec.torqueBySpeedRatio = new AnimationCurve(
+                new Keyframe(0.00f, 0.78f),
+                new Keyframe(0.15f, 0.85f),
+                new Keyframe(0.35f, 0.94f),
+                new Keyframe(0.60f, 1.00f),
+                new Keyframe(0.85f, 0.95f),
+                new Keyframe(1.00f, 0.82f));
+            spec.hillAssistFactor = 0.62f;
             spec.forwardGearRatios = new[] { 4.31f, 2.33f, 1.44f, 1.00f, 0.83f };
             spec.reverseGearRatio = 4.22f;
             spec.finalDriveRatio = 4.30f;

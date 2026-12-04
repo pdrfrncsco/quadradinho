@@ -23,10 +23,10 @@ namespace Quadradinho.Editor
         private const string OpenMeteoEndpoint = "https://api.open-meteo.com/v1/elevation";
 
         public const int GridResolution = 41;
-        public const double GridMinLat = -8.8321;
-        public const double GridMaxLat = -8.8081;
-        public const double GridMinLon = 13.2251;
-        public const double GridMaxLon = 13.2701;
+        public const double GridMinLat = -8.8520;
+        public const double GridMaxLat = -8.7680;
+        public const double GridMinLon = 13.2000;
+        public const double GridMaxLon = 13.2900;
 
         private const int MaxCoordsPerBatch = 100;
         private const double MetersPerDegreeLat = 111320.0;
@@ -110,7 +110,17 @@ namespace Quadradinho.Editor
             {
                 try
                 {
-                    return ReadGridFromDisk(fullPath);
+                    ElevationGridData cached = ReadGridFromDisk(fullPath);
+                    bool boundsMatch =
+                        Math.Abs(cached.MinLat - GridMinLat) < 0.0005 &&
+                        Math.Abs(cached.MaxLat - GridMaxLat) < 0.0005 &&
+                        Math.Abs(cached.MinLon - GridMinLon) < 0.0005 &&
+                        Math.Abs(cached.MaxLon - GridMaxLon) < 0.0005;
+                    if (boundsMatch)
+                    {
+                        return cached;
+                    }
+                    Debug.LogWarning($"[Quadradinho] Cache '{ElevationGridAssetPath}' com bounding box desactualizado. A regenerar fallback para novo Circuito Central.");
                 }
                 catch (Exception ex)
                 {
@@ -320,32 +330,56 @@ namespace Quadradinho.Editor
 
         private static float EvaluateDeterministicLuandaAltitude(double lat, double lon)
         {
-            // Coastal Marginal curve runs roughly from (13.225, -8.821) through (13.234, -8.811) north-east to Porto/Boavista.
-            double shorelineLon = lat < -8.814
-                ? 13.2248 + Math.Max(0.0, (lat - (-8.821)) * 0.55)
-                : 13.2290 + (lat - (-8.814)) * 1.45;
-            double inlandDeg = lon - shorelineLon;
+            // Ilha de Luanda sand spit & Chicala bar running diagonally NNE from (-8.807, 13.2226) to (-8.767, 13.2574).
+            // Never return submerged 0m along the Ilha strip; keep dry coastal relief (1.5m - 3.0m).
+            if (lat >= -8.808 && lat <= -8.767)
+            {
+                double ilhaCenterLon = 13.2226 + (lat - (-8.807)) * 0.87;
+                double ilhaOffset = Math.Abs(lon - ilhaCenterLon);
+                if (ilhaOffset <= 0.0045)
+                {
+                    float crestFactor = 1f - Mathf.Clamp01((float)(ilhaOffset / 0.0045));
+                    return Mathf.Lerp(1.5f, 3.0f, Mathf.SmoothStep(0f, 1f, crestFactor));
+                }
+            }
 
+            // Mainland coastline curve from Samba/Corimba south (-8.852) -> Praia do Bispo (-8.818) ->
+            // Av. 4 de Fevereiro Marginal (-8.810) -> Porto/Boavista -> Sonils/Sambizanga north (-8.768).
+            double shorelineLon;
+            if (lat < -8.814)
+            {
+                shorelineLon = 13.2005 + Math.Max(0.0, (lat - (-8.842)) * 0.82);
+            }
+            else if (lat < -8.804)
+            {
+                shorelineLon = 13.2235 + (lat - (-8.814)) * 2.15;
+            }
+            else
+            {
+                shorelineLon = 13.2450 + (lat - (-8.804)) * 0.88;
+            }
+
+            double inlandDeg = lon - shorelineLon;
             if (inlandDeg <= 0.0)
             {
                 return 0f;
             }
 
-            // Smooth escarpment climb: Marginal (0-4m) -> Baixa/Mutamba (~18-24m) -> Planalto (Cidade Alta, Ingombota, Maianga, Miramar: 45-58m)
-            float uInland = Mathf.Clamp01((float)(inlandDeg / 0.0135));
+            // Smooth escarpment climb: Marginal/Samba beach (2.2m) -> Baixa/Mutamba (~18-24m) -> Planalto (45-58m)
+            float uInland = Mathf.Clamp01((float)(inlandDeg / 0.0145));
             float smoothInland = uInland * uInland * (3f - 2f * uInland);
 
-            float vSouth = Mathf.Clamp01((float)((-8.8081 - lat) / (GridMaxLat - GridMinLat)));
-            float plateau = Mathf.Lerp(45f, 56f, 0.55f * vSouth + 0.45f * Mathf.Clamp01((float)((lon - 13.233) / 0.035)));
+            float vSouth = Mathf.Clamp01((float)((GridMaxLat - lat) / (GridMaxLat - GridMinLat)));
+            float plateau = Mathf.Lerp(42f, 56f, 0.45f * vSouth + 0.55f * Mathf.Clamp01((float)((lon - 13.230) / 0.045)));
             float ridgeRipple = 2.0f * Mathf.Sin((float)(lat * 420.0)) * Mathf.Cos((float)(lon * 380.0));
 
-            // Cidade Alta / Fortaleza escarpment rise around (-8.8178, 13.2315) rising sharply to ~46m-50m
+            // Cidade Alta / Fortaleza escarpment rise around (-8.8180, 13.2320)
             double dLatCidadeAlta = (lat - (-8.8180)) / 0.0042;
             double dLonCidadeAlta = (lon - 13.2320) / 0.0045;
-            float cidadeAltaBoost = 30f * Mathf.Exp(-(float)(dLatCidadeAlta * dLatCidadeAlta + dLonCidadeAlta * dLonCidadeAlta))
+            float cidadeAltaBoost = 28f * Mathf.Exp(-(float)(dLatCidadeAlta * dLatCidadeAlta + dLonCidadeAlta * dLonCidadeAlta))
                                        * Mathf.Clamp01((float)(inlandDeg / 0.0045));
 
-            float h = smoothInland * plateau + ridgeRipple * smoothInland + cidadeAltaBoost;
+            float h = 2.0f * (1f - smoothInland) + smoothInland * plateau + ridgeRipple * smoothInland + cidadeAltaBoost;
             return Mathf.Clamp(h, 0f, 58f);
         }
 

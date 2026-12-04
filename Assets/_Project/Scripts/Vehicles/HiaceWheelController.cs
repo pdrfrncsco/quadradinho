@@ -1,4 +1,5 @@
 using UnityEngine;
+using Quadradinho.Core;
 
 namespace Quadradinho.Vehicles
 {
@@ -42,6 +43,12 @@ namespace Quadradinho.Vehicles
         private bool _isReversing;
         private float _engineRpm = 750f;
         private float _lastAppliedMass = -1f;
+        private int _lastAppliedPassengerCount = -1;
+        private float _smoothedRoadGrade;
+        private float _surfaceRollingMultiplier = 1f;
+        private bool _isDegradedSurface;
+        private float _hillHoldTimer;
+        private bool _hillAssistHolding;
 
         public float SpeedKmh { get; private set; }
         public float SignedSpeedKmh { get; private set; }
@@ -52,6 +59,11 @@ namespace Quadradinho.Vehicles
         public int CurrentGear => _currentGear;
         public bool IsReversing => _isReversing;
         public float CurrentSteerAngle => _currentSteerAngle;
+        public float CurrentRoadGrade => _smoothedRoadGrade;
+        public float CurrentSurfaceRollingMultiplier => _surfaceRollingMultiplier;
+        public bool IsDegradedSurface => _isDegradedSurface;
+        public bool IsHillAssistActive => _hillAssistHolding;
+        public float LastAppliedAxleTorqueNm { get; private set; }
         public VehicleSpecSO CurrentSpec => fuelSystem != null ? fuelSystem.ActiveSpec : null;
         public HiaceInputReader InputReader => inputReader;
         public HiaceFuelSystem FuelSystem => fuelSystem;
@@ -68,6 +80,7 @@ namespace Quadradinho.Vehicles
         private void Start()
         {
             ApplyVehicleSpecMassAndGeometry();
+            UpdateRoadGradeAndSurface(0f);
         }
 
         private void OnEnable()
@@ -82,6 +95,7 @@ namespace Quadradinho.Vehicles
             if (fuelSystem != null)
             {
                 fuelSystem.OnSpecChanged += HandleSpecChanged;
+                fuelSystem.OnTelemetryUpdated += HandleFuelTelemetryUpdated;
             }
         }
 
@@ -97,6 +111,7 @@ namespace Quadradinho.Vehicles
             if (fuelSystem != null)
             {
                 fuelSystem.OnSpecChanged -= HandleSpecChanged;
+                fuelSystem.OnTelemetryUpdated -= HandleFuelTelemetryUpdated;
             }
         }
 
@@ -124,6 +139,7 @@ namespace Quadradinho.Vehicles
             }
 
             SyncMassIfNeeded(spec);
+            UpdateRoadGradeAndSurface(Time.fixedDeltaTime);
 
             Vector3 velocity = _rigidbody.linearVelocity;
             float forwardVelocityMs = Vector3.Dot(velocity, transform.forward);
@@ -144,7 +160,15 @@ namespace Quadradinho.Vehicles
             if (fuelSystem != null)
             {
                 float activeLoad = fuelSystem.IsOutOfFuel ? 0f : (_isReversing ? brakeInput : throttleInput);
-                fuelSystem.ConsumeStep(SpeedKmh, activeLoad, NormalizedRpm, Time.fixedDeltaTime);
+                float massRatio = spec.ComputeMassRatio(fuelSystem.PassengerCount);
+                fuelSystem.ConsumeStep(
+                    SpeedKmh,
+                    activeLoad,
+                    NormalizedRpm,
+                    Time.fixedDeltaTime,
+                    _smoothedRoadGrade,
+                    massRatio,
+                    _surfaceRollingMultiplier);
             }
         }
 
@@ -159,7 +183,20 @@ namespace Quadradinho.Vehicles
         private void HandleSpecChanged(VehicleSpecSO _)
         {
             _lastAppliedMass = -1f;
+            _lastAppliedPassengerCount = -1;
             ApplyVehicleSpecMassAndGeometry();
+        }
+
+        private void HandleFuelTelemetryUpdated()
+        {
+            SyncMassIfNeeded(CurrentSpec);
+        }
+
+        public void ForceSyncMassAndCenterOfMass()
+        {
+            _lastAppliedMass = -1f;
+            _lastAppliedPassengerCount = -1;
+            SyncMassIfNeeded(CurrentSpec);
         }
 
         private void ApplyVehicleSpecMassAndGeometry()
@@ -171,7 +208,6 @@ namespace Quadradinho.Vehicles
             }
 
             SyncMassIfNeeded(spec);
-            _rigidbody.centerOfMass = spec.centerOfMassOffset;
 
             if (frontLeftCollider != null) frontLeftCollider.radius = spec.wheelRadiusMeters;
             if (frontRightCollider != null) frontRightCollider.radius = spec.wheelRadiusMeters;
@@ -181,12 +217,19 @@ namespace Quadradinho.Vehicles
 
         private void SyncMassIfNeeded(VehicleSpecSO spec)
         {
+            if (spec == null || _rigidbody == null)
+            {
+                return;
+            }
+
             int pax = fuelSystem != null ? fuelSystem.PassengerCount : 0;
             float targetMass = spec.ComputeTotalMassKg(pax);
-            if (!Mathf.Approximately(_lastAppliedMass, targetMass))
+            if (!Mathf.Approximately(_lastAppliedMass, targetMass) || _lastAppliedPassengerCount != pax)
             {
                 _rigidbody.mass = targetMass;
+                _rigidbody.centerOfMass = spec.ComputeCenterOfMassOffset(pax);
                 _lastAppliedMass = targetMass;
+                _lastAppliedPassengerCount = pax;
             }
         }
 
@@ -252,13 +295,40 @@ namespace Quadradinho.Vehicles
             float averageRearWheelRpm = Mathf.Abs((rearLeftCollider.rpm + rearRightCollider.rpm) * 0.5f);
             float activeGearRatio = ResolveGearAndRpm(spec, averageRearWheelRpm, Mathf.Abs(driveRequest));
 
+            // Smooth Hill-Start Assist holds rollback briefly when releasing brakes on >2.5% inclines.
+            if (brakeAmount > 0.08f && _smoothedRoadGrade > 0.025f && SpeedKmh < 3f)
+            {
+                _hillHoldTimer = 0.75f * Mathf.Clamp01(spec.hillAssistFactor);
+            }
+            else if (throttleInput > 0.08f || handbrake || _isReversing || _smoothedRoadGrade <= 0.015f)
+            {
+                _hillHoldTimer = 0f;
+            }
+            else if (_hillHoldTimer > 0f)
+            {
+                _hillHoldTimer = Mathf.Max(0f, _hillHoldTimer - Time.fixedDeltaTime);
+            }
+
+            _hillAssistHolding = !_isReversing
+                && !handbrake
+                && _hillHoldTimer > 0f
+                && throttleInput <= 0.08f
+                && brakeInput <= 0.08f
+                && _smoothedRoadGrade > 0.025f
+                && SpeedKmh < 2.2f;
+
             float wheelTorquePerSide = 0f;
             if (hasFuel && !handbrake && Mathf.Abs(driveRequest) > 0.01f)
             {
-                float engineTorque = spec.EvaluateEngineTorqueNm(_engineRpm);
-                float totalAxleTorque = engineTorque * activeGearRatio * spec.finalDriveRatio * spec.drivetrainEfficiency;
+                float speedRatio = Mathf.Clamp01(SpeedKmh / Mathf.Max(1f, spec.maxForwardSpeedKmh));
+                float engineTorque = spec.EvaluateEngineTorqueNm(_engineRpm, speedRatio);
+                float hillLaunchAssist = (!_isReversing && _smoothedRoadGrade > 0.025f && SpeedKmh < 18f)
+                    ? 1f + (Mathf.Clamp01(_smoothedRoadGrade * 4f) * Mathf.Clamp01(spec.hillAssistFactor) * 0.18f)
+                    : 1f;
+                float totalAxleTorque = engineTorque * activeGearRatio * spec.finalDriveRatio * spec.drivetrainEfficiency * hillLaunchAssist;
                 wheelTorquePerSide = (totalAxleTorque * 0.5f) * driveRequest;
             }
+            LastAppliedAxleTorqueNm = wheelTorquePerSide * 2f;
 
             // RWD Hiace H200: rear wheels receive drive torque.
             frontLeftCollider.motorTorque = 0f;
@@ -266,10 +336,24 @@ namespace Quadradinho.Vehicles
             rearLeftCollider.motorTorque = wheelTorquePerSide;
             rearRightCollider.motorTorque = wheelTorquePerSide;
 
-            float frontBrakeTorque = brakeAmount * spec.maxBrakeTorqueNm;
+            // Loaded (>2800 kg) downhill braking suffers subtle fade, lengthening stopping distance.
+            float currentMassKg = _rigidbody != null ? _rigidbody.mass : spec.ComputeTotalMassKg(0);
+            float downhillFadeMultiplier = 1f;
+            if (currentMassKg > 2800f && _smoothedRoadGrade < -0.015f)
+            {
+                float overload01 = Mathf.Clamp01((currentMassKg - 2800f) / 600f);
+                float steepness01 = Mathf.Clamp01((-_smoothedRoadGrade - 0.015f) / 0.075f);
+                downhillFadeMultiplier = 1f - (0.20f * overload01 * (0.4f + (0.6f * steepness01)));
+            }
+
+            float hillHoldBrake = _hillAssistHolding
+                ? spec.maxBrakeTorqueNm * 0.45f * Mathf.Clamp01(spec.hillAssistFactor)
+                : 0f;
+            float frontBrakeTorque = Mathf.Max(brakeAmount * spec.maxBrakeTorqueNm * downhillFadeMultiplier, hillHoldBrake);
+            float serviceRearBrake = brakeAmount * spec.maxBrakeTorqueNm * 0.85f * downhillFadeMultiplier;
             float rearBrakeTorque = Mathf.Max(
-                brakeAmount * spec.maxBrakeTorqueNm * 0.85f,
-                handbrake ? spec.handbrakeRearTorqueNm : 0f);
+                serviceRearBrake,
+                Mathf.Max(handbrake ? spec.handbrakeRearTorqueNm : 0f, hillHoldBrake));
 
             frontLeftCollider.brakeTorque = frontBrakeTorque;
             frontRightCollider.brakeTorque = frontBrakeTorque;
@@ -361,6 +445,78 @@ namespace Quadradinho.Vehicles
             {
                 Vector3 dragForce = -velocity.normalized * (speedSq * spec.aerodynamicDrag * _rigidbody.mass * 0.015f);
                 _rigidbody.AddForce(dragForce, ForceMode.Force);
+
+                if (_surfaceRollingMultiplier > 1.01f && _rigidbody.mass > 0f)
+                {
+                    float extraRollingResistance = (_surfaceRollingMultiplier - 1f) * 0.14f * _rigidbody.mass * Physics.gravity.magnitude * 0.12f;
+                    _rigidbody.AddForce(-velocity.normalized * extraRollingResistance, ForceMode.Force);
+                }
+            }
+        }
+
+        private void UpdateRoadGradeAndSurface(float fixedDeltaTime)
+        {
+            Vector3 normalSum = Vector3.zero;
+            int groundedCount = 0;
+            float surfaceSum = 0f;
+            bool anyDegraded = false;
+
+            AccumulateWheelGroundSample(frontLeftCollider, ref normalSum, ref groundedCount, ref surfaceSum, ref anyDegraded);
+            AccumulateWheelGroundSample(frontRightCollider, ref normalSum, ref groundedCount, ref surfaceSum, ref anyDegraded);
+            AccumulateWheelGroundSample(rearLeftCollider, ref normalSum, ref groundedCount, ref surfaceSum, ref anyDegraded);
+            AccumulateWheelGroundSample(rearRightCollider, ref normalSum, ref groundedCount, ref surfaceSum, ref anyDegraded);
+
+            Vector3 tangentForward = groundedCount > 0 && normalSum.sqrMagnitude > 0.001f
+                ? Vector3.ProjectOnPlane(transform.forward, normalSum.normalized)
+                : transform.forward;
+            tangentForward = tangentForward.sqrMagnitude > 0.001f ? tangentForward.normalized : transform.forward;
+
+            float horizontal = Mathf.Sqrt(Mathf.Max(0.01f, (tangentForward.x * tangentForward.x) + (tangentForward.z * tangentForward.z)));
+            float rawGrade = Mathf.Clamp(tangentForward.y / horizontal, -0.25f, 0.25f);
+            float blend = fixedDeltaTime > 0f ? (1f - Mathf.Exp(-fixedDeltaTime * 7.5f)) : 1f;
+            _smoothedRoadGrade = Mathf.Lerp(_smoothedRoadGrade, rawGrade, blend);
+
+            if (groundedCount > 0)
+            {
+                _surfaceRollingMultiplier = Mathf.Clamp(surfaceSum / groundedCount, 0.85f, 1.50f);
+                _isDegradedSurface = anyDegraded;
+            }
+            else
+            {
+                _surfaceRollingMultiplier = 1f;
+                _isDegradedSurface = false;
+            }
+        }
+
+        private static void AccumulateWheelGroundSample(
+            WheelCollider wheel,
+            ref Vector3 normalSum,
+            ref int groundedCount,
+            ref float surfaceSum,
+            ref bool anyDegraded)
+        {
+            if (wheel == null || !wheel.GetGroundHit(out WheelHit hit))
+            {
+                return;
+            }
+
+            normalSum += hit.normal;
+            groundedCount++;
+
+            IRoadSurfaceInfo surfaceInfo = hit.collider != null
+                ? hit.collider.GetComponentInParent<IRoadSurfaceInfo>()
+                : null;
+            if (surfaceInfo != null)
+            {
+                surfaceSum += Mathf.Max(0.85f, surfaceInfo.RollingResistanceMultiplier);
+                if (surfaceInfo.IsDegradedOrUnpaved)
+                {
+                    anyDegraded = true;
+                }
+            }
+            else
+            {
+                surfaceSum += 1f;
             }
         }
 

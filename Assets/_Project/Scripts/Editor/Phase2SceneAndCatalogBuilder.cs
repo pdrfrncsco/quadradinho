@@ -85,8 +85,16 @@ namespace Quadradinho.Editor
             }
         }
 
+        public static void SyncAllVehicleSpecsOnly()
+        {
+            VerticalSliceSceneBuilder.SyncH200VehicleSpecAssets();
+            BuildVehicleCatalog();
+            AssetDatabase.SaveAssets();
+        }
+
         private static VehicleCatalogSO BuildVehicleCatalog()
         {
+            VerticalSliceSceneBuilder.SyncH200VehicleSpecAssets();
             // Ensure Tier 2 specs have Phase 2 displacement & wear fields populated
             VehicleSpecSO spec2Kd = AssetDatabase.LoadAssetAtPath<VehicleSpecSO>(Spec2KdPath);
             if (spec2Kd != null)
@@ -127,8 +135,18 @@ namespace Quadradinho.Editor
             specUrvan.urbanConsumptionLitersPer100Km = 13.2f;
             specUrvan.idleConsumptionLitersPerHour = 1.05f;
             specUrvan.tankCapacityLiters = 65f;
+            specUrvan.curbWeightKg = 2035f;
+            specUrvan.averagePassengerWeightKg = 75f;
             specUrvan.emptyCurbMassKg = 1890f;
+            specUrvan.passengerUnitMassKg = 75f;
+            specUrvan.peakTorqueNm = 235f;
             specUrvan.peakEngineTorqueNm = 235f;
+            specUrvan.torqueBySpeedRatio = new AnimationCurve(
+                new Keyframe(0.00f, 0.90f),
+                new Keyframe(0.28f, 0.95f),
+                new Keyframe(0.65f, 0.75f),
+                new Keyframe(1.00f, 0.44f));
+            specUrvan.hillAssistFactor = 0.55f;
             specUrvan.maxForwardSpeedKmh = 112f;
             EditorUtility.SetDirty(specUrvan);
 
@@ -151,8 +169,18 @@ namespace Quadradinho.Editor
             specH1.urbanConsumptionLitersPer100Km = 10.8f;
             specH1.idleConsumptionLitersPerHour = 0.80f;
             specH1.tankCapacityLiters = 75f;
+            specH1.curbWeightKg = 2265f;
+            specH1.averagePassengerWeightKg = 75f;
             specH1.emptyCurbMassKg = 2120f;
-            specH1.peakEngineTorqueNm = 310f;
+            specH1.passengerUnitMassKg = 75f;
+            specH1.peakTorqueNm = 343f;
+            specH1.peakEngineTorqueNm = 343f;
+            specH1.torqueBySpeedRatio = new AnimationCurve(
+                new Keyframe(0.00f, 0.96f),
+                new Keyframe(0.28f, 1.00f),
+                new Keyframe(0.65f, 0.88f),
+                new Keyframe(1.00f, 0.62f));
+            specH1.hillAssistFactor = 0.88f;
             specH1.maxForwardSpeedKmh = 134f;
             EditorUtility.SetDirty(specH1);
 
@@ -175,8 +203,19 @@ namespace Quadradinho.Editor
             specTop.urbanConsumptionLitersPer100Km = 10.2f;
             specTop.idleConsumptionLitersPerHour = 0.72f;
             specTop.tankCapacityLiters = 70f;
+            specTop.curbWeightKg = 2335f;
+            specTop.averagePassengerWeightKg = 75f;
             specTop.emptyCurbMassKg = 2190f;
-            specTop.peakEngineTorqueNm = 355f;
+            specTop.passengerUnitMassKg = 75f;
+            specTop.peakTorqueNm = 420f;
+            specTop.peakEngineTorqueNm = 420f;
+            specTop.torqueBySpeedRatio = new AnimationCurve(
+                new Keyframe(0.00f, 0.98f),
+                new Keyframe(0.25f, 1.02f),
+                new Keyframe(0.55f, 0.94f),
+                new Keyframe(0.85f, 0.76f),
+                new Keyframe(1.00f, 0.58f));
+            specTop.hillAssistFactor = 0.95f;
             specTop.maxForwardSpeedKmh = 138f;
             EditorUtility.SetDirty(specTop);
 
@@ -675,6 +714,9 @@ namespace Quadradinho.Editor
         private static void CopyPhysicsBaseline(VehicleSpecSO source, VehicleSpecSO target)
         {
             if (source == null || target == null) return;
+            target.curbWeightKg = source.curbWeightKg;
+            target.averagePassengerWeightKg = source.averagePassengerWeightKg;
+            target.fullLoadCenterOfMassShift = source.fullLoadCenterOfMassShift;
             target.passengerUnitMassKg = source.passengerUnitMassKg;
             target.centerOfMassOffset = source.centerOfMassOffset;
             target.antiRollStiffness = source.antiRollStiffness;
@@ -683,7 +725,11 @@ namespace Quadradinho.Editor
             target.idleRpm = source.idleRpm;
             target.maxPowerRpm = source.maxPowerRpm;
             target.redlineRpm = source.redlineRpm;
+            target.peakTorqueNm = source.peakTorqueNm;
+            target.peakEngineTorqueNm = source.peakEngineTorqueNm;
             target.normalizedTorqueCurve = new AnimationCurve(source.normalizedTorqueCurve.keys);
+            target.torqueBySpeedRatio = new AnimationCurve(source.torqueBySpeedRatio.keys);
+            target.hillAssistFactor = source.hillAssistFactor;
             target.forwardGearRatios = (float[])source.forwardGearRatios.Clone();
             target.reverseGearRatio = source.reverseGearRatio;
             target.finalDriveRatio = source.finalDriveRatio;

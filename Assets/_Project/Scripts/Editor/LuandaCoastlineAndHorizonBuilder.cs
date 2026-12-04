@@ -32,21 +32,23 @@ namespace Quadradinho.Editor
         private const string TerrainLayerAssetPath = "Assets/_Project/Data/Maps/Luanda_TerrainLayer.terrainlayer";
         private const string TerrainGroundTexturePath = "Assets/_Project/Data/Maps/Tex_Luanda_TerrainGround.png";
 
-        // Smooth shoreline control points (walking South-West -> West -> Fortaleza -> Marginal EN100 -> Porto -> Boavista -> Cacuaco coast).
-        // Land lies strictly to the RIGHT of the oriented curve; Bay / Atlantic Ocean lies to the LEFT.
+        // Smooth mainland shoreline control points (walking South Samba -> Praia do Bispo -> Fortaleza ->
+        // Marginal Av. 4 de Fevereiro -> Porto -> Boavista -> Sonils -> Sambizanga -> Cacuaco).
+        // Continental land lies strictly to the RIGHT of the oriented curve; Bay / Atlantic Ocean lies to the LEFT.
         private static readonly Vector2[] CoastlineControlPoints =
         {
-            new Vector2(-1680f, -4300f),
-            new Vector2(-1200f, -2500f),
-            new Vector2(-900f, -1250f),
-            new Vector2(-740f, -790f),
-            new Vector2(-612f, -645f),   // Praia do Bispo / west of Rua dos Heróis
-            new Vector2(-505f, -455f),   // West of Dack Doy
-            new Vector2(-465f, -210f),   // Cidade Alta cliff
-            new Vector2(-462f, -105f),
-            new Vector2(-485f, 45f),     // West of Coqueiros
-            new Vector2(-525f, 150f),    // West of Francisco do Soveral
-            new Vector2(-492f, 278f),
+            new Vector2(-2100f, -6000f),
+            new Vector2(-1500f, -3500f),
+            new Vector2(-1345f, -1900f), // Samba South / Vala 1 coast
+            new Vector2(-1335f, -1500f),
+            new Vector2(-1445f, -1050f), // Samba West waterfront
+            new Vector2(-1440f, -750f),
+            new Vector2(-1240f, -480f),
+            new Vector2(-1015f, -320f),  // Praia do Bispo / Massano de Amorim west
+            new Vector2(-1005f, -160f),
+            new Vector2(-970f, 0f),      // Chicala South / Enseada do Bispo
+            new Vector2(-640f, 250f),
+            new Vector2(-595f, 368f),    // Rotunda Agostinho Neto / Ponte da Ilha approach
             new Vector2(-460f, 368f),    // Fortaleza de São Miguel headland
             new Vector2(-412f, 344f),
             new Vector2(-355f, 255f),    // Av. 4 de Fevereiro (Marginal West)
@@ -54,31 +56,33 @@ namespace Quadradinho.Editor
             new Vector2(-60f, 232f),
             new Vector2(95f, 292f),
             new Vector2(185f, 368f),     // Marginal East / Porto approach
-            new Vector2(315f, 422f),
-            new Vector2(445f, 476f),     // Zona Portuária
-            new Vector2(665f, 538f),
-            new Vector2(920f, 572f),     // Boavista corner
-            new Vector2(1005f, 745f),
-            new Vector2(1055f, 1020f),   // Northern playable coast exit
-            new Vector2(1180f, 1800f),   // Cacuaco coastline
-            new Vector2(1400f, 3200f),
-            new Vector2(1600f, 4300f)
+            new Vector2(305f, 515f),     // Diogo Cão waterfront
+            new Vector2(500f, 475f),     // Zona Portuária
+            new Vector2(715f, 522f),     // Boavista corner
+            new Vector2(1180f, 685f),    // Rua da Boavista coast
+            new Vector2(1570f, 845f),    // Porto / Sonils wharf
+            new Vector2(1940f, 975f),    // Sonils north jetty
+            new Vector2(2050f, 1300f),   // Sambizanga / São Pedro bayfront
+            new Vector2(2005f, 1600f),
+            new Vector2(2230f, 1850f),
+            new Vector2(2390f, 2250f),   // Northern Sambizanga playable coast
+            new Vector2(2650f, 3500f),   // Cacuaco coastline
+            new Vector2(3000f, 6000f)
         };
 
-        private static readonly Vector2[] IlhaSpinePoints =
+        private readonly struct IlhaCapsuleSegment
         {
-            new Vector2(-695f, 420f),    // Chicala / Ponte da Ilha south spit
-            new Vector2(-620f, 620f),
-            new Vector2(-440f, 890f),
-            new Vector2(-190f, 1210f),   // Ilha de Luanda central strip
-            new Vector2(110f, 1600f),
-            new Vector2(380f, 1950f)     // Ponta da Ilha north tip
-        };
+            public readonly Vector2 A;
+            public readonly Vector2 B;
+            public readonly float CapsuleRadius;
 
-        private static readonly float[] IlhaHalfWidths =
-        {
-            36f, 38f, 34f, 30f, 24f, 14f
-        };
+            public IlhaCapsuleSegment(Vector2 a, Vector2 b, float capsuleRadius)
+            {
+                A = a;
+                B = b;
+                CapsuleRadius = capsuleRadius;
+            }
+        }
 
         internal readonly struct HorizonBuildSummary
         {
@@ -230,17 +234,175 @@ namespace Quadradinho.Editor
             }
         }
 
+        private const float IlhaCorridorCellSize = 80f;
+        private const float IlhaSearchMarginMeters = 80f;
+
         private static CoastalCurveSampler _cachedCurve;
         private static CoastalCurveSampler Curve => _cachedCurve ?? (_cachedCurve = new CoastalCurveSampler());
 
-        public static float SignedLandDistance(float x, float z)
+        private static readonly List<IlhaCapsuleSegment> _ilhaSegments = new List<IlhaCapsuleSegment>(256);
+        private static readonly Dictionary<long, List<int>> _ilhaGrid = new Dictionary<long, List<int>>(256);
+        private static Bounds _ilhaSearchBounds;
+        private static bool _hasIlhaSegments;
+
+        public static void SetRoadLandMask(List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads)
+        {
+            _ilhaSegments.Clear();
+            _ilhaGrid.Clear();
+            _ilhaSearchBounds = default;
+            _hasIlhaSegments = false;
+
+            if (roads == null || roads.Count == 0)
+            {
+                return;
+            }
+
+            float minX = float.MaxValue;
+            float maxX = float.MinValue;
+            float minZ = float.MaxValue;
+            float maxZ = float.MinValue;
+
+            for (int r = 0; r < roads.Count; r++)
+            {
+                var road = roads[r];
+                if (road.Points == null || road.Points.Length < 2) continue;
+
+                float radius = road.WidthMeters * 0.5f + 26f;
+                for (int i = 0; i < road.Points.Length - 1; i++)
+                {
+                    Vector2 a = new Vector2(road.Points[i].x, road.Points[i].z);
+                    Vector2 b = new Vector2(road.Points[i + 1].x, road.Points[i + 1].z);
+                    Vector2 mid = 0.5f * (a + b);
+
+                    if (Curve.SignedLandDistance(a.x, a.y) < 12f ||
+                        Curve.SignedLandDistance(b.x, b.y) < 12f ||
+                        Curve.SignedLandDistance(mid.x, mid.y) < 12f)
+                    {
+                        int segIndex = _ilhaSegments.Count;
+                        _ilhaSegments.Add(new IlhaCapsuleSegment(a, b, radius));
+
+                        float segMinX = Mathf.Min(a.x, b.x) - radius;
+                        float segMaxX = Mathf.Max(a.x, b.x) + radius;
+                        float segMinZ = Mathf.Min(a.y, b.y) - radius;
+                        float segMaxZ = Mathf.Max(a.y, b.y) + radius;
+
+                        if (segMinX < minX) minX = segMinX;
+                        if (segMaxX > maxX) maxX = segMaxX;
+                        if (segMinZ < minZ) minZ = segMinZ;
+                        if (segMaxZ > maxZ) maxZ = segMaxZ;
+
+                        int cx0 = Mathf.FloorToInt(segMinX / IlhaCorridorCellSize);
+                        int cx1 = Mathf.FloorToInt(segMaxX / IlhaCorridorCellSize);
+                        int cz0 = Mathf.FloorToInt(segMinZ / IlhaCorridorCellSize);
+                        int cz1 = Mathf.FloorToInt(segMaxZ / IlhaCorridorCellSize);
+
+                        for (int cz = cz0; cz <= cz1; cz++)
+                        {
+                            for (int cx = cx0; cx <= cx1; cx++)
+                            {
+                                long key = PackCellKey(cx, cz);
+                                if (!_ilhaGrid.TryGetValue(key, out List<int> list))
+                                {
+                                    list = new List<int>(8);
+                                    _ilhaGrid[key] = list;
+                                }
+                                list.Add(segIndex);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (_ilhaSegments.Count > 0)
+            {
+                _hasIlhaSegments = true;
+                Vector3 center = new Vector3(0.5f * (minX + maxX), 0f, 0.5f * (minZ + maxZ));
+                Vector3 size = new Vector3(
+                    (maxX - minX) + IlhaSearchMarginMeters * 2f,
+                    10f,
+                    (maxZ - minZ) + IlhaSearchMarginMeters * 2f);
+                _ilhaSearchBounds = new Bounds(center, size);
+            }
+        }
+
+        public static float MainlandSignedLandDistance(float x, float z)
         {
             return Curve.SignedLandDistance(x, z);
         }
 
+        public static float SignedLandDistance(float x, float z)
+        {
+            float mainlandDist = Curve.SignedLandDistance(x, z);
+            if (!_hasIlhaSegments)
+            {
+                return mainlandDist;
+            }
+
+            float ilhaLandDist = EvaluateIlhaLandDistance(x, z);
+            return Mathf.Max(mainlandDist, ilhaLandDist);
+        }
+
+        private static float EvaluateIlhaLandDistance(float x, float z)
+        {
+            if (!_hasIlhaSegments ||
+                x < _ilhaSearchBounds.min.x || x > _ilhaSearchBounds.max.x ||
+                z < _ilhaSearchBounds.min.z || z > _ilhaSearchBounds.max.z)
+            {
+                return -IlhaSearchMarginMeters;
+            }
+
+            int cx = Mathf.FloorToInt(x / IlhaCorridorCellSize);
+            int cz = Mathf.FloorToInt(z / IlhaCorridorCellSize);
+
+            float bestSigned = -IlhaSearchMarginMeters;
+            var p = new Vector2(x, z);
+
+            for (int dz = -1; dz <= 1; dz++)
+            {
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    if (!_ilhaGrid.TryGetValue(PackCellKey(cx + dx, cz + dz), out List<int> indices))
+                    {
+                        continue;
+                    }
+
+                    for (int i = 0; i < indices.Count; i++)
+                    {
+                        IlhaCapsuleSegment seg = _ilhaSegments[indices[i]];
+                        float d = DistancePointToSegment2D(p, seg.A, seg.B);
+                        float signed = seg.CapsuleRadius - d;
+                        if (signed > bestSigned)
+                        {
+                            bestSigned = signed;
+                        }
+                    }
+                }
+            }
+
+            return bestSigned;
+        }
+
+        private static long PackCellKey(int cx, int cz)
+        {
+            return ((long)cx << 32) | (uint)cz;
+        }
+
+        private static float DistancePointToSegment2D(Vector2 p, Vector2 a, Vector2 b)
+        {
+            Vector2 ab = b - a;
+            float lenSq = ab.sqrMagnitude;
+            if (lenSq < 1e-6f)
+            {
+                return Vector2.Distance(p, a);
+            }
+
+            float t = Mathf.Clamp01(Vector2.Dot(p - a, ab) / lenSq);
+            return Vector2.Distance(p, a + ab * t);
+        }
+
         public static Bounds ComputePlayableLandBounds(Bounds roadBounds)
         {
-            float minX = Mathf.Min(roadBounds.min.x - 200f, -780f);
+            float minX = Mathf.Min(roadBounds.min.x - 220f, -780f);
             float maxX = roadBounds.max.x + 220f;
             float minZ = roadBounds.min.z - 220f;
             float maxZ = roadBounds.max.z + 220f;
@@ -362,7 +524,7 @@ namespace Quadradinho.Editor
             var terrain = terrainGo.GetComponent<Terrain>();
             terrain.materialTemplate = EnsureTerrainMaterial();
             terrain.drawTreesAndFoliage = false;
-            terrain.heightmapPixelError = reliefMode == LuandaGeoJsonRoadImporter.MapReliefMode.SmoothRelief ? 1.0f : 1.5f;
+            terrain.heightmapPixelError = 1.5f;
             terrain.basemapDistance = 1200f;
             terrain.shadowCastingMode = ShadowCastingMode.On;
 
@@ -616,26 +778,29 @@ namespace Quadradinho.Editor
         public static void BuildBayWaterAndSeawall(
             TerrainHeightContext terrainCtx,
             Material bayMat,
-            Material curbMat)
+            Material curbMat,
+            List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads = null)
         {
             Bounds landBounds = terrainCtx.LandBounds;
             float minZ = landBounds.min.z;
             float maxZ = landBounds.max.z;
 
-            // 1. Marginal / Harbour Seawall following terrain coastline height
-            BuildCoastlineSeawall(minZ - 25f, maxZ + 25f, curbMat, terrainCtx);
+            // 1. Marginal / Harbour Seawall following terrain coastline height, opened at Chicala / road crossings
+            BuildCoastlineSeawall(minZ - 25f, maxZ + 25f, curbMat, terrainCtx, roads);
 
-            // 2. Luanda_BayWater: strictly West / Northwest of Av. 4 de Fevereiro (Marginal) and harbour
+            // 2. Luanda_BayWater: covers Baía de Luanda (Marginal <-> Ilha) AND Atlantic Ocean west of Ilha & Samba
+            float waterMinX = Mathf.Min(landBounds.min.x - VistaExtensionMeters, -4500f);
+            float waterMaxX = landBounds.max.x + 150f;
             float vistaMinZ = minZ - VistaExtensionMeters;
             float vistaMaxZ = maxZ + VistaExtensionMeters;
-            float[] waterXTicks = BuildUniformTicks(-3200f, 1650f, 72);
-            float[] waterZTicks = BuildUniformTicks(vistaMinZ, vistaMaxZ, 72);
+            float[] waterXTicks = BuildUniformTicks(waterMinX, waterMaxX, 112);
+            float[] waterZTicks = BuildUniformTicks(vistaMinZ, vistaMaxZ, 112);
 
             Mesh waterMesh = BuildClippedTerrainMesh(
                 "Luanda_BayWater_Mesh",
                 waterXTicks,
                 waterZTicks,
-                -3200f,
+                waterMinX,
                 vistaMinZ,
                 evalSignedField: (x, z) => WaterOverlapUnderShoreMeters - SignedLandDistance(x, z),
                 evalElevationY: (x, z) => 0f,
@@ -663,10 +828,10 @@ namespace Quadradinho.Editor
         {
             Bounds playableLandBounds = terrainCtx.LandBounds;
 
-            // 1. Ilha de Luanda low-poly maritime horizon (2 draw calls, 0 colliders)
-            BuildIlhaDeLuanda(buildingWarmMat, foliageGreenMat);
+            // Legacy decorative Ilha_de_Luanda removed: the real GeoJSON Ilha de Luanda road corridor
+            // is integrated directly into Luanda_Terrain and navigable in Play Mode.
 
-            // 2. VistaTerrain_Backdrop (3 km extension North, East, South seamlessly stitched to Terrain edges; 1 draw call, 0 colliders)
+            // 1. VistaTerrain_Backdrop (3 km extension North, East, South seamlessly stitched to Terrain edges; 1 draw call, 0 colliders)
             BuildVistaTerrainBackdrop(terrainCtx, groundMat);
 
             // 3. Distant Urban Backdrop Silhouettes per Quadrant (North, East, South — 1 combined mesh each = 3 draw calls total)
@@ -729,14 +894,15 @@ namespace Quadradinho.Editor
                 return -1.35f;
             }
 
+            float minDryY = BayWaterY + 0.90f;
             if (d < 8f)
             {
                 float t = Mathf.SmoothStep(0f, 1f, (d + 6f) / 14f);
-                float shoreTarget = Mathf.Max(0.18f, yDem);
+                float shoreTarget = Mathf.Max(minDryY, yDem);
                 return Mathf.Lerp(-1.35f, shoreTarget, t);
             }
 
-            return Mathf.Max(0.18f, yDem);
+            return Mathf.Max(minDryY, yDem);
         }
 
         private static void SmoothHeightmapThreePasses(float[,] heights, int res)
@@ -855,27 +1021,49 @@ namespace Quadradinho.Editor
                     }
                     else if (d >= 0.8f)
                     {
-                        // Keep landward shore strictly above BayWater so water never peeks inside the Marginal seawall
-                        heights[gz, gx] = Mathf.Max(heights[gz, gx], BayWaterY + 0.30f);
+                        // Keep all dry land (Marginal, Samba, Sambizanga, and entire Ilha de Luanda + Chicala access) strictly >= BayWaterY + 0.85f
+                        heights[gz, gx] = Mathf.Max(heights[gz, gx], BayWaterY + 0.85f);
                     }
                 }
             }
         }
 
-        private static void BuildCoastlineSeawall(float minZ, float maxZ, Material curbMat, TerrainHeightContext terrainCtx)
+        private static void BuildCoastlineSeawall(
+            float minZ,
+            float maxZ,
+            Material curbMat,
+            TerrainHeightContext terrainCtx,
+            List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads)
         {
             Vector2[] curvePts = Curve.Points;
-            var wallPts = new List<Vector2>(curvePts.Length);
+            var rawPts = new List<Vector2>(curvePts.Length);
             for (int i = 0; i < curvePts.Length; i++)
             {
                 if (curvePts[i].y >= minZ && curvePts[i].y <= maxZ)
                 {
-                    wallPts.Add(curvePts[i]);
+                    rawPts.Add(curvePts[i]);
                 }
             }
 
-            if (wallPts.Count < 2) return;
+            if (rawPts.Count < 2) return;
 
+            // Subdivide coastline polyline into max 8.0m steps so suppressing road-crossing segments
+            // opens surgical gateways at Chicala / Ponte da Ilha without oversized seawall gaps.
+            var wallPts = new List<Vector2>(rawPts.Count * 2);
+            wallPts.Add(rawPts[0]);
+            for (int i = 0; i < rawPts.Count - 1; i++)
+            {
+                Vector2 p0 = rawPts[i];
+                Vector2 p1 = rawPts[i + 1];
+                float d = Vector2.Distance(p0, p1);
+                int steps = Mathf.Max(1, Mathf.CeilToInt(d / 8.0f));
+                for (int s = 1; s <= steps; s++)
+                {
+                    wallPts.Add(Vector2.Lerp(p0, p1, s / (float)steps));
+                }
+            }
+
+            var roadAabbs = BuildRoadAabbs(roads);
             const float halfWallW = 1.25f;
 
             int segCount = wallPts.Count - 1;
@@ -891,6 +1079,12 @@ namespace Quadradinho.Editor
                 Vector2 dir = b - a;
                 float len = dir.magnitude;
                 if (len < 0.25f) continue;
+
+                // Suppress seawall segments intersecting or within (halfWidth + 4.0m) of any road (e.g. Chicala / Ponte da Ilha)
+                if (IsSeawallSegmentNearAnyRoad(a, b, roads, roadAabbs, extraClearanceMeters: 4.0f))
+                {
+                    continue;
+                }
 
                 dir /= len;
                 Vector2 n = new Vector2(dir.y, -dir.x);
@@ -921,7 +1115,16 @@ namespace Quadradinho.Editor
                 AddQuad(verts, normals, uvs, tris, bLandBot, aLandBot, aLandTop, bLandTop, landNorm, len);
             }
 
-            var mesh = new Mesh { name = "Luanda_Coastline_Seawall_Mesh", indexFormat = IndexFormat.UInt16 };
+            if (verts.Count == 0)
+            {
+                return;
+            }
+
+            var mesh = new Mesh
+            {
+                name = "Luanda_Coastline_Seawall_Mesh",
+                indexFormat = verts.Count > 65000 ? IndexFormat.UInt32 : IndexFormat.UInt16
+            };
             mesh.SetVertices(verts);
             mesh.SetNormals(normals);
             mesh.SetUVs(0, uvs);
@@ -936,88 +1139,95 @@ namespace Quadradinho.Editor
             go.AddComponent<MeshCollider>().sharedMesh = mesh;
         }
 
-        private static void BuildIlhaDeLuanda(Material landAndBuildingMat, Material palmFoliageMat)
+        private static Rect[] BuildRoadAabbs(List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads)
         {
-            var ilhaRoot = new GameObject("Ilha_de_Luanda");
-            ilhaRoot.isStatic = true;
-
-            var landMeshes = new List<Mesh>(64);
-            var palmMeshes = new List<Mesh>(64);
-
-            Vector2[] spine = SampleCatmullRom(IlhaSpinePoints, subdivisionsPerSegment: 6);
-            int total = spine.Length;
-
-            var verts = new List<Vector3>(total * 4);
-            var norms = new List<Vector3>(total * 4);
-            var uvs = new List<Vector2>(total * 4);
-            var tris = new List<int>(total * 12);
-
-            for (int i = 0; i < total - 1; i++)
+            if (roads == null || roads.Count == 0) return Array.Empty<Rect>();
+            var rects = new Rect[roads.Count];
+            for (int r = 0; r < roads.Count; r++)
             {
-                float t0 = i / (float)(total - 1);
-                float t1 = (i + 1) / (float)(total - 1);
-                float hw0 = SamplePiecewiseLinear(IlhaHalfWidths, t0);
-                float hw1 = SamplePiecewiseLinear(IlhaHalfWidths, t1);
-
-                Vector2 dir0 = (spine[Mathf.Min(total - 1, i + 1)] - spine[Mathf.Max(0, i - 1)]).normalized;
-                Vector2 dir1 = (spine[Mathf.Min(total - 1, i + 2)] - spine[i]).normalized;
-                Vector2 n0 = new Vector2(dir0.y, -dir0.x);
-                Vector2 n1 = new Vector2(dir1.y, -dir1.x);
-
-                float edgeY = BayWaterY - 0.12f;
-                float crestY = 1.15f;
-
-                Vector3 aL = new Vector3(spine[i].x - n0.x * hw0, edgeY, spine[i].y - n0.y * hw0);
-                Vector3 aC = new Vector3(spine[i].x, crestY, spine[i].y);
-                Vector3 aR = new Vector3(spine[i].x + n0.x * hw0, edgeY, spine[i].y + n0.y * hw0);
-
-                Vector3 bL = new Vector3(spine[i + 1].x - n1.x * hw1, edgeY, spine[i + 1].y - n1.y * hw1);
-                Vector3 bC = new Vector3(spine[i + 1].x, crestY, spine[i + 1].y);
-                Vector3 bR = new Vector3(spine[i + 1].x + n1.x * hw1, edgeY, spine[i + 1].y + n1.y * hw1);
-
-                float segLen = Vector2.Distance(spine[i], spine[i + 1]);
-                AddQuad(verts, norms, uvs, tris, aL, bL, bC, aC, Vector3.up, segLen);
-                AddQuad(verts, norms, uvs, tris, aC, bC, bR, aR, Vector3.up, segLen);
-            }
-
-            var spitMesh = new Mesh();
-            spitMesh.SetVertices(verts);
-            spitMesh.SetNormals(norms);
-            spitMesh.SetUVs(0, uvs);
-            spitMesh.SetTriangles(tris, 0);
-            spitMesh.RecalculateNormals();
-            landMeshes.Add(spitMesh);
-
-            for (int i = 1; i < total - 1; i++)
-            {
-                Vector2 pt = spine[i];
-                Vector2 dir = (spine[i + 1] - spine[i - 1]).normalized;
-                Quaternion rot = Quaternion.LookRotation(new Vector3(dir.x, 0f, dir.y), Vector3.up);
-                Vector2 n = new Vector2(dir.y, -dir.x);
-
-                int hash = Mathf.Abs(i * 48611 ^ 193939);
-                if (i % 2 == 0)
+                Vector3[] pts = roads[r].Points;
+                if (pts == null || pts.Length == 0) continue;
+                float minX = pts[0].x, maxX = pts[0].x, minZ = pts[0].z, maxZ = pts[0].z;
+                for (int i = 1; i < pts.Length; i++)
                 {
-                    float offset = ((hash % 17) - 8) * 1.1f;
-                    float w = 10f + (hash % 8);
-                    float d = 12f + ((hash / 7) % 10);
-                    float h = i >= total - 4 ? 16f : (4.5f + (hash % 8));
-                    Vector3 center = new Vector3(pt.x + n.x * offset, 0.7f + h * 0.5f, pt.y + n.y * offset);
-                    landMeshes.Add(CreateRotatedBoxMesh(center, rot, new Vector3(w, h, d)));
+                    if (pts[i].x < minX) minX = pts[i].x;
+                    if (pts[i].x > maxX) maxX = pts[i].x;
+                    if (pts[i].z < minZ) minZ = pts[i].z;
+                    if (pts[i].z > maxZ) maxZ = pts[i].z;
+                }
+                float pad = roads[r].WidthMeters * 0.5f + 6f;
+                rects[r] = Rect.MinMaxRect(minX - pad, minZ - pad, maxX + pad, maxZ + pad);
+            }
+            return rects;
+        }
+
+        private static bool IsSeawallSegmentNearAnyRoad(
+            Vector2 a,
+            Vector2 b,
+            List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
+            Rect[] roadAabbs,
+            float extraClearanceMeters)
+        {
+            if (roads == null || roads.Count == 0) return false;
+            float segMinX = Mathf.Min(a.x, b.x);
+            float segMaxX = Mathf.Max(a.x, b.x);
+            float segMinZ = Mathf.Min(a.y, b.y);
+            float segMaxZ = Mathf.Max(a.y, b.y);
+
+            for (int r = 0; r < roads.Count; r++)
+            {
+                Rect box = roadAabbs[r];
+                if (segMaxX < box.xMin || segMinX > box.xMax || segMaxZ < box.yMin || segMinZ > box.yMax)
+                {
+                    continue;
                 }
 
-                float palmSide = (i % 2 == 0) ? 1f : -1f;
-                Vector3 palmPos = new Vector3(pt.x + n.x * (palmSide * 13f), 0.7f, pt.y + n.y * (palmSide * 13f));
-                palmMeshes.Add(CreateRotatedBoxMesh(palmPos + Vector3.up * 4.2f, rot * Quaternion.Euler(0f, i * 25f, 0f), new Vector3(4.5f, 3.2f, 4.5f)));
+                var road = roads[r];
+                float threshold = road.WidthMeters * 0.5f + extraClearanceMeters;
+                float thresholdSq = threshold * threshold;
+                Vector3[] pts = road.Points;
+
+                for (int i = 0; i < pts.Length - 1; i++)
+                {
+                    Vector2 p0 = new Vector2(pts[i].x, pts[i].z);
+                    Vector2 p1 = new Vector2(pts[i + 1].x, pts[i + 1].z);
+                    if (SegmentToSegmentDistanceSq2D(a, b, p0, p1) <= thresholdSq)
+                    {
+                        return true;
+                    }
+                }
             }
 
-            CreateCombinedStaticVisualChild(
-                ilhaRoot.transform, "Ilha_Land_And_Skyline", landMeshes, landAndBuildingMat,
-                "Ilha_Land_And_Skyline_Mesh", castShadows: false, receiveShadows: false);
+            return false;
+        }
 
-            CreateCombinedStaticVisualChild(
-                ilhaRoot.transform, "Ilha_Palms", palmMeshes, palmFoliageMat,
-                "Ilha_Palms_Mesh", castShadows: false, receiveShadows: false);
+        private static float SegmentToSegmentDistanceSq2D(Vector2 a0, Vector2 a1, Vector2 b0, Vector2 b1)
+        {
+            if (SegmentsIntersect2D(a0, a1, b0, b1))
+            {
+                return 0f;
+            }
+
+            float d0 = DistancePointToSegment2D(a0, b0, b1);
+            float d1 = DistancePointToSegment2D(a1, b0, b1);
+            float d2 = DistancePointToSegment2D(b0, a0, a1);
+            float d3 = DistancePointToSegment2D(b1, a0, a1);
+            float minD = Mathf.Min(Mathf.Min(d0, d1), Mathf.Min(d2, d3));
+            return minD * minD;
+        }
+
+        private static bool SegmentsIntersect2D(Vector2 a0, Vector2 a1, Vector2 b0, Vector2 b1)
+        {
+            float o1 = Cross2D(a1 - a0, b0 - a0);
+            float o2 = Cross2D(a1 - a0, b1 - a0);
+            float o3 = Cross2D(b1 - b0, a0 - b0);
+            float o4 = Cross2D(b1 - b0, a1 - b0);
+            return (o1 * o2 < 0f) && (o3 * o4 < 0f);
+        }
+
+        private static float Cross2D(Vector2 u, Vector2 v)
+        {
+            return (u.x * v.y) - (u.y * v.x);
         }
 
         internal static float EvaluateVistaWorldY(TerrainHeightContext terrainCtx, float x, float z)
@@ -1081,7 +1291,7 @@ namespace Quadradinho.Editor
             float pMinZ = playableLandBounds.min.z;
             float pMaxZ = playableLandBounds.max.z;
 
-            float vMinX = -1700f;
+            float vMinX = Mathf.Min(pMinX - 1200f, -2800f);
             float vMaxX = pMaxX + VistaExtensionMeters;
             float vMinZ = pMinZ - VistaExtensionMeters;
             float vMaxZ = pMaxZ + VistaExtensionMeters;
@@ -1093,7 +1303,7 @@ namespace Quadradinho.Editor
             float iMaxZ = pMaxZ - insetSkirt;
 
             var xTicksList = new List<float>();
-            AddProgressiveTicks(xTicksList, vMinX, pMinX, new[] { -1500f, -1200f, -950f });
+            AddProgressiveTicksReverse(xTicksList, vMinX, pMinX, new[] { -1200f, -700f, -350f, -150f });
             AddUniformInteriorTicks(xTicksList, pMinX, iMinX, 1);
             AddUniformInteriorTicks(xTicksList, iMinX, iMaxX, 24);
             AddUniformInteriorTicks(xTicksList, iMaxX, pMaxX, 1);
@@ -1192,6 +1402,7 @@ namespace Quadradinho.Editor
             Material material)
         {
             Bounds playableBounds = terrainCtx.LandBounds;
+            float pMinX = playableBounds.min.x;
             float pMaxX = playableBounds.max.x;
             float pMinZ = playableBounds.min.z;
             float pMaxZ = playableBounds.max.z;
@@ -1199,24 +1410,27 @@ namespace Quadradinho.Editor
             float minX, maxX, minZ, maxZ;
             if (quadrant == 0)
             {
-                minX = 560f;
+                // North backdrop strictly north of playable Sambizanga / Cacuaco fringe
+                minX = pMinX + 250f;
                 maxX = pMaxX + 1800f;
-                minZ = 540f;
+                minZ = pMaxZ + 60f;
                 maxZ = pMaxZ + 2200f;
             }
             else if (quadrant == 1)
             {
-                minX = 1630f;
+                // East backdrop strictly east of playable Cuca / Viana / Cazenga fringe
+                minX = pMaxX + 60f;
                 maxX = pMaxX + 2200f;
-                minZ = -820f;
-                maxZ = 540f;
+                minZ = pMinZ;
+                maxZ = pMaxZ + 60f;
             }
             else
             {
-                minX = -1100f;
+                // South backdrop strictly south of playable Samba / Prenda / Terra Nova fringe
+                minX = pMinX - 400f;
                 maxX = pMaxX + 1800f;
                 minZ = pMinZ - 2200f;
-                maxZ = -820f;
+                maxZ = pMinZ - 60f;
             }
 
             const float cellStep = 78f;
@@ -1233,6 +1447,8 @@ namespace Quadradinho.Editor
                     int hash = Mathf.Abs((gx + quadrant * 997) * 73856093 ^ (gz + quadrant * 499) * 19349663);
                     float cx = minX + (gx + 0.5f) * cellStep + ((hash % 31) - 15) * 1.3f;
                     float cz = minZ + (gz + 0.5f) * cellStep + (((hash / 11) % 31) - 15) * 1.3f;
+
+                    if (cx >= pMinX - 40f && cx <= pMaxX + 40f && cz >= pMinZ - 40f && cz <= pMaxZ + 40f) continue;
 
                     float distOutside = EstimateDistanceOutsideCore(cx, cz, playableBounds);
                     int spawnChancePct = distOutside < 800f ? 52 : (distOutside < 1600f ? 32 : 18);
@@ -1729,16 +1945,6 @@ namespace Quadradinho.Editor
             }
             result.Add(controlPoints[n - 1]);
             return result.ToArray();
-        }
-
-        private static float SamplePiecewiseLinear(float[] values, float t)
-        {
-            if (values == null || values.Length == 0) return 20f;
-            if (values.Length == 1) return values[0];
-            float scaled = Mathf.Clamp01(t) * (values.Length - 1);
-            int i0 = Mathf.FloorToInt(scaled);
-            int i1 = Mathf.Min(values.Length - 1, i0 + 1);
-            return Mathf.Lerp(values[i0], values[i1], scaled - i0);
         }
     }
 }

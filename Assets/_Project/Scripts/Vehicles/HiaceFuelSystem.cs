@@ -47,6 +47,12 @@ namespace Quadradinho.Vehicles
         public double InstantLitersPer100Km { get; private set; }
         public double InstantLitersPerHour { get; private set; }
         public double CurrentSpeedKmh { get; private set; }
+        public float CurrentRoadGrade { get; private set; }
+        public float CurrentSurfaceRollingMultiplier { get; private set; } = 1f;
+        public bool IsDegradedSurfaceActive => CurrentSurfaceRollingMultiplier > 1.01f;
+        public bool IsDownhillFuelCutoffActive { get; private set; }
+        public float CurrentMassKg => activeSpec != null ? activeSpec.ComputeTotalMassKg(PassengerCount) : 2130f;
+        public float CurrentMassRatio => activeSpec != null ? activeSpec.ComputeMassRatio(PassengerCount) : 1f;
         public double EffectiveIdleLitersPerHour => activeSpec != null
             ? activeSpec.idleConsumptionLitersPerHour + (IsAcRunning ? activeSpec.acExtraConsumptionLitersPerHour : 0f)
             : 0.85;
@@ -184,6 +190,9 @@ namespace Quadradinho.Vehicles
             InstantLitersPer100Km = 0.0;
             InstantLitersPerHour = 0.0;
             CurrentSpeedKmh = 0.0;
+            CurrentRoadGrade = 0f;
+            CurrentSurfaceRollingMultiplier = 1f;
+            IsDownhillFuelCutoffActive = false;
             TotalFuelCostKz = 0m;
             OnTelemetryUpdated?.Invoke();
         }
@@ -201,12 +210,38 @@ namespace Quadradinho.Vehicles
 
         public void ConsumeStep(float speedKmh, float throttle01, float engineRpmNormalized01, float deltaTimeSeconds)
         {
+            ConsumeStep(
+                speedKmh,
+                throttle01,
+                engineRpmNormalized01,
+                deltaTimeSeconds,
+                roadGrade: 0f,
+                massRatio: CurrentMassRatio,
+                surfaceRollingResistanceMultiplier: 1f);
+        }
+
+        public void ConsumeStep(
+            float speedKmh,
+            float throttle01,
+            float engineRpmNormalized01,
+            float deltaTimeSeconds,
+            float roadGrade,
+            float massRatio = 1f,
+            float surfaceRollingResistanceMultiplier = 1f)
+        {
             if (activeSpec == null || deltaTimeSeconds <= 0f)
             {
                 return;
             }
 
             CurrentSpeedKmh = Math.Max(0f, speedKmh);
+            CurrentRoadGrade = Mathf.Clamp(roadGrade, -0.25f, 0.25f);
+            CurrentSurfaceRollingMultiplier = Mathf.Clamp(surfaceRollingResistanceMultiplier, 0.85f, 1.60f);
+            IsDownhillFuelCutoffActive = !IsOutOfFuel && FuelConsumptionCalculator.IsDownhillFuelCutoff(
+                CurrentRoadGrade,
+                throttle01,
+                CurrentSpeedKmh);
+
             if (IsOutOfFuel)
             {
                 InstantLitersPer100Km = 0.0;
@@ -228,7 +263,10 @@ namespace Quadradinho.Vehicles
                 engineRpmNormalized01,
                 paxRatio,
                 IsAcRunning,
-                deltaTimeSeconds);
+                deltaTimeSeconds,
+                CurrentRoadGrade,
+                massRatio,
+                CurrentSurfaceRollingMultiplier);
 
             double burned = Math.Min(CurrentFuelLiters, step.LitersConsumed);
             CurrentFuelLiters = Mathf.Max(0f, CurrentFuelLiters - (float)burned);

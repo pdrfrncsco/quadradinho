@@ -29,8 +29,11 @@ MonoBehaviour:
   idleConsumptionLitersPerHour: 0.85
   acExtraConsumptionLitersPerHour: 0.65
   tankCapacityLiters: 70
-  emptyCurbMassKg: 1980
-  passengerUnitMassKg: 72
+  curbWeightKg: 2130
+  averagePassengerWeightKg: 75
+  fullLoadCenterOfMassShift: {x: 0, y: 0.08, z: -0.18}
+  emptyCurbMassKg: 1985
+  passengerUnitMassKg: 75
   centerOfMassOffset: {x: 0, y: -0.48, z: 0.12}
   antiRollStiffness: 18500
   aerodynamicDrag: 0.018
@@ -38,13 +41,14 @@ MonoBehaviour:
   idleRpm: 750
   maxPowerRpm: 3400
   redlineRpm: 4400
-  peakEngineTorqueNm: 280
+  peakTorqueNm: 300
+  peakEngineTorqueNm: 300
   normalizedTorqueCurve:
     serializedVersion: 2
     m_Curve:
     - serializedVersion: 3
       time: 0
-      value: 0.55
+      value: 0.72
       inSlope: 0
       outSlope: 0
       tangentMode: 0
@@ -52,8 +56,8 @@ MonoBehaviour:
       inWeight: 0
       outWeight: 0
     - serializedVersion: 3
-      time: 0.2
-      value: 0.92
+      time: 0.18
+      value: 0.96
       inSlope: 0
       outSlope: 0
       tangentMode: 0
@@ -61,7 +65,7 @@ MonoBehaviour:
       inWeight: 0
       outWeight: 0
     - serializedVersion: 3
-      time: 0.42
+      time: 0.38
       value: 1
       inSlope: 0
       outSlope: 0
@@ -70,7 +74,7 @@ MonoBehaviour:
       inWeight: 0
       outWeight: 0
     - serializedVersion: 3
-      time: 0.75
+      time: 0.72
       value: 0.82
       inSlope: 0
       outSlope: 0
@@ -80,7 +84,7 @@ MonoBehaviour:
       outWeight: 0
     - serializedVersion: 3
       time: 1
-      value: 0.55
+      value: 0.52
       inSlope: 0
       outSlope: 0
       tangentMode: 0
@@ -90,6 +94,67 @@ MonoBehaviour:
     m_PreInfinity: 2
     m_PostInfinity: 2
     m_RotationOrder: 4
+  torqueBySpeedRatio:
+    serializedVersion: 2
+    m_Curve:
+    - serializedVersion: 3
+      time: 0
+      value: 1
+      inSlope: 0
+      outSlope: 0
+      tangentMode: 0
+      weightedMode: 0
+      inWeight: 0
+      outWeight: 0
+    - serializedVersion: 3
+      time: 0.2
+      value: 1.02
+      inSlope: 0
+      outSlope: 0
+      tangentMode: 0
+      weightedMode: 0
+      inWeight: 0
+      outWeight: 0
+    - serializedVersion: 3
+      time: 0.37
+      value: 0.96
+      inSlope: 0
+      outSlope: 0
+      tangentMode: 0
+      weightedMode: 0
+      inWeight: 0
+      outWeight: 0
+    - serializedVersion: 3
+      time: 0.65
+      value: 0.78
+      inSlope: 0
+      outSlope: 0
+      tangentMode: 0
+      weightedMode: 0
+      inWeight: 0
+      outWeight: 0
+    - serializedVersion: 3
+      time: 0.9
+      value: 0.56
+      inSlope: 0
+      outSlope: 0
+      tangentMode: 0
+      weightedMode: 0
+      inWeight: 0
+      outWeight: 0
+    - serializedVersion: 3
+      time: 1
+      value: 0.42
+      inSlope: 0
+      outSlope: 0
+      tangentMode: 0
+      weightedMode: 0
+      inWeight: 0
+      outWeight: 0
+    m_PreInfinity: 2
+    m_PostInfinity: 2
+    m_RotationOrder: 4
+  hillAssistFactor: 0.85
   forwardGearRatios:
   - 4.31
   - 2.33

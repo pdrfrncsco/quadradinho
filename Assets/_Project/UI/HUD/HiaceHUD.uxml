@@ -125,7 +125,10 @@
                         <ui:VisualElement class="rpm-track">
                             <ui:VisualElement name="rpmBarFill" class="rpm-fill" />
                         </ui:VisualElement>
-                        <ui:Label name="massLabel" text="H200 • 2.70 t • 8 Pax" class="caption-label" />
+                        <ui:VisualElement class="speed-footer-row">
+                            <ui:Label name="massLabel" text="2,13 t • 0 Pax" class="caption-label" />
+                            <ui:Label name="gradeBadgeLabel" text="0%" class="grade-badge" />
+                        </ui:VisualElement>
                     </ui:VisualElement>
                     <ui:Label name="controlsHintLabel" text="WASD/Setas Conduzir • Espaço Travão • Tab/E Motor • C Câmara" class="controls-hint" />
                 </ui:VisualElement>

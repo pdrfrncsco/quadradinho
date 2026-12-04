@@ -192,6 +192,33 @@ namespace Quadradinho.Editor
             List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
             Bounds roadBounds)
         {
+            // Compute envelope over major arteries (TrunkPrimary/Secondary) so outlier rural tracks
+            // do not push perimeter exit thresholds past Cacuaco, Ngola Kiluanje, Deolinda Rodrigues, or Samba.
+            Bounds majorBounds = default;
+            bool hasMajorBounds = false;
+            for (int r = 0; r < roads.Count; r++)
+            {
+                var rd = roads[r];
+                if (rd.Hierarchy == LuandaGeoJsonRoadImporter.RoadHierarchyGroup.TertiaryUnclassified ||
+                    rd.Points == null || rd.Points.Length == 0)
+                {
+                    continue;
+                }
+                for (int i = 0; i < rd.Points.Length; i++)
+                {
+                    if (!hasMajorBounds)
+                    {
+                        majorBounds = new Bounds(rd.Points[i], Vector3.zero);
+                        hasMajorBounds = true;
+                    }
+                    else
+                    {
+                        majorBounds.Encapsulate(rd.Points[i]);
+                    }
+                }
+            }
+            if (!hasMajorBounds) majorBounds = roadBounds;
+
             // Build 2D spatial connectivity graph to locate dangling perimeter tips & last intersections.
             var neighbors = new Dictionary<GraphNodeKey, HashSet<GraphNodeKey>>(4096);
             var roadTouchesAtNode = new Dictionary<GraphNodeKey, int>(4096);
@@ -241,20 +268,20 @@ namespace Quadradinho.Editor
                         continue;
                     }
 
-                    // Check if near outer perimeter of Circuito Central (ignore short inner cul-de-sacs & ramp stubs)
-                    if (!IsPerimeterExit(tip, road, roadBounds))
+                    // Check if near outer perimeter of Circuito Central (relative to current roadBounds & outward direction)
+                    Vector3 outward = FlattenDir(tip - prev);
+                    if (outward.sqrMagnitude < 0.001f) continue;
+
+                    if (!IsPerimeterExit(tip, outward, road, majorBounds))
                     {
                         continue;
                     }
 
-                    // Skip tiny short _link ramps (< 30m total feature length)
+                    // Skip tiny short _link ramps (< 35m total feature length)
                     if (road.Highway.EndsWith("_link") && ComputePolylineLength(road.Points) < 35f)
                     {
                         continue;
                     }
-
-                    Vector3 outward = FlattenDir(tip - prev);
-                    if (outward.sqrMagnitude < 0.001f) continue;
 
                     // Walk backward along graph to find last true intersection (degree >= 3) or roundabout
                     float distFromLastJunc = WalkBackToLastIntersection(
@@ -276,7 +303,7 @@ namespace Quadradinho.Editor
                         continue;
                     }
 
-                    FutureCorridorGroup corridor = ClassifyCorridor(road.RoadName, tip, outward);
+                    FutureCorridorGroup corridor = ClassifyCorridor(road.RoadName, tip, outward, majorBounds);
                     exits.Add(new ExitTipCandidate
                     {
                         Road = road,
@@ -295,24 +322,32 @@ namespace Quadradinho.Editor
             return exits;
         }
 
-        private static bool IsPerimeterExit(Vector3 tip, LuandaGeoJsonRoadImporter.RoadFeatureData road, Bounds roadBounds)
+        private static bool IsPerimeterExit(
+            Vector3 tip,
+            Vector3 outwardDir,
+            LuandaGeoJsonRoadImporter.RoadFeatureData road,
+            Bounds majorBounds)
         {
-            // Northern Marginal / Porto / Cacuaco fringe
-            if (tip.z > 280f) return true;
-            // Eastern Viana / Cazenga / Ngola Kiluanje / Hoji Ya Henda fringe
-            if (tip.x > 1300f) return true;
-            // Southern Aeroporto / Deolinda / Ho Chi Minh / Revolucao de Outubro / Gika / Soba Mandume fringe
-            if (tip.z < -700f) return true;
-            // Southwestern Rua dos Herois / Samba fringe
-            if (tip.x < -500f && tip.z < -580f) return true;
-            // Western Fortaleza / EN100 headland
-            if (tip.x < -410f && tip.z > 270f) return true;
-            // Deolinda Rodrigues / Maianga trunk/secondary tips
-            if (road.Hierarchy == LuandaGeoJsonRoadImporter.RoadHierarchyGroup.TrunkPrimary &&
-                (tip.z < roadBounds.min.z + 180f || tip.x > roadBounds.max.x - 320f))
+            // Keep Ilha de Luanda beachfront terminal road free of highway roadblocks
+            if (LuandaCoastlineAndHorizonBuilder.MainlandSignedLandDistance(tip.x, tip.z) < 2f)
             {
-                return true;
+                return false;
             }
+
+            if (road.Highway.EndsWith("_link"))
+            {
+                return false;
+            }
+
+            // Northern Sambizanga / São Pedro da Barra / Cacuaco outer fringe
+            if (tip.z >= majorBounds.max.z - 120f && outwardDir.z > 0.20f) return true;
+            // Eastern Cuca / Viana / Hoji Ya Henda / Deolinda Rodrigues / Ngola Kiluanje / Cacuaco outer fringe
+            if (tip.x >= majorBounds.max.x - 220f && outwardDir.x > 0.20f) return true;
+            // Southern Samba / Prenda / Terra Nova / Van-Dúnem / Deolinda Sul outer fringe
+            if (tip.z <= majorBounds.min.z + 200f && outwardDir.z < -0.20f) return true;
+            // Southwestern Samba / Corimba coastal artery exit
+            if (tip.x <= majorBounds.min.x + 180f && tip.z < -250f && outwardDir.x < -0.20f) return true;
+
             return false;
         }
 
@@ -322,7 +357,13 @@ namespace Quadradinho.Editor
             return roadName.IndexOf("Lueji Ankonda", StringComparison.OrdinalIgnoreCase) >= 0
                 || roadName.IndexOf("Comandante Gika", StringComparison.OrdinalIgnoreCase) >= 0
                 || roadName.IndexOf("Municipios Portugueses", StringComparison.OrdinalIgnoreCase) >= 0
-                || roadName.IndexOf("Major Kanhangulo", StringComparison.OrdinalIgnoreCase) >= 0;
+                || roadName.IndexOf("Major Kanhangulo", StringComparison.OrdinalIgnoreCase) >= 0
+                || roadName.IndexOf("Hoji Ya Henda", StringComparison.OrdinalIgnoreCase) >= 0
+                || roadName.IndexOf("São Pedro da Barra", StringComparison.OrdinalIgnoreCase) >= 0
+                || roadName.IndexOf("Sao Pedro da Barra", StringComparison.OrdinalIgnoreCase) >= 0
+                || roadName.IndexOf("Deolinda Rodrigues", StringComparison.OrdinalIgnoreCase) >= 0
+                || roadName.IndexOf("Estrada de Cacuaco", StringComparison.OrdinalIgnoreCase) >= 0
+                || roadName.IndexOf("Estrada da Samba", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private static float WalkBackToLastIntersection(
@@ -572,35 +613,58 @@ namespace Quadradinho.Editor
             return gates;
         }
 
-        private static FutureCorridorGroup ClassifyCorridor(string roadName, Vector3 tip, Vector3 outwardDir)
+        private static FutureCorridorGroup ClassifyCorridor(
+            string roadName,
+            Vector3 tip,
+            Vector3 outwardDir,
+            Bounds roadBounds)
         {
             string lower = (roadName ?? string.Empty).ToLowerInvariant();
-            if (lower.Contains("deolinda") || lower.Contains("kiluanje") || lower.Contains("hoji ya henda"))
+            if (lower.Contains("deolinda") || lower.Contains("kiluanje") || lower.Contains("hoji ya henda") ||
+                lower.Contains("cuca") || lower.Contains("kima"))
             {
                 return FutureCorridorGroup.Viana;
             }
             if (lower.Contains("ho chi minh") || lower.Contains("gika") || lower.Contains("revolu") ||
-                lower.Contains("heróis") || lower.Contains("herois") || lower.Contains("soba mandume"))
+                lower.Contains("heróis") || lower.Contains("herois") || lower.Contains("soba mandume") ||
+                lower.Contains("samba") || lower.Contains("21 de janeiro") || lower.Contains("prenda") ||
+                lower.Contains("terra nova") || lower.Contains("kifangondo"))
             {
                 return FutureCorridorGroup.Aeroporto;
             }
-            if (lower.Contains("lueji") || lower.Contains("ndunduma") || lower.Contains("municipios") || lower.Contains("kanhangulo"))
+            if (lower.Contains("lueji") || lower.Contains("ndunduma") || lower.Contains("municipios") ||
+                lower.Contains("kanhangulo") || lower.Contains("cacuaco") || lower.Contains("boavista") ||
+                lower.Contains("sambizanga") || lower.Contains("são pedro") || lower.Contains("sao pedro"))
             {
                 return FutureCorridorGroup.Cacuaco;
             }
 
-            if (tip.x > 1100f && outwardDir.x > 0.35f && tip.z < 220f) return FutureCorridorGroup.Viana;
-            if (tip.z < -450f && outwardDir.z < 0.1f) return FutureCorridorGroup.Aeroporto;
-            return FutureCorridorGroup.Cacuaco;
+            if (tip.x >= roadBounds.max.x - 450f && outwardDir.x > 0.25f && tip.z < roadBounds.max.z - 400f)
+            {
+                return FutureCorridorGroup.Viana;
+            }
+            if ((tip.z <= roadBounds.min.z + 450f && outwardDir.z < 0.15f) ||
+                (tip.x <= roadBounds.min.x + 350f && outwardDir.x < -0.25f && tip.z < 0f))
+            {
+                return FutureCorridorGroup.Aeroporto;
+            }
+            if (tip.z >= roadBounds.max.z - 450f || outwardDir.z > 0.35f)
+            {
+                return FutureCorridorGroup.Cacuaco;
+            }
+
+            Vector3 rel = tip - roadBounds.center;
+            if (Mathf.Abs(outwardDir.x) > Mathf.Abs(outwardDir.z) && rel.x > 0f) return FutureCorridorGroup.Viana;
+            return rel.z < 0f ? FutureCorridorGroup.Aeroporto : FutureCorridorGroup.Cacuaco;
         }
 
         private static string FormatCorridorHudMessage(FutureCorridorGroup corridor, string roadName)
         {
             return corridor switch
             {
-                FutureCorridorGroup.Viana => "Limite do Circuito Central — Corredor Leste (Viana) em desenvolvimento",
-                FutureCorridorGroup.Aeroporto => "Limite do Circuito Central — Corredor Sul (Aeroporto/Benfica/Kilamba) em desenvolvimento",
-                _ => "Limite do Circuito Central — Corredor Norte (Cacuaco/Boavista) em desenvolvimento"
+                FutureCorridorGroup.Viana => "Limite do Circuito Central — Corredor Leste (Cuca/Viana) em desenvolvimento",
+                FutureCorridorGroup.Aeroporto => "Limite do Circuito Central — Corredor Sul (Samba/Prenda/Aeroporto) em desenvolvimento",
+                _ => "Limite do Circuito Central — Corredor Norte (Sambizanga/Cacuaco) em desenvolvimento"
             };
         }
 

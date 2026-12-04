@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -23,6 +24,8 @@ namespace Quadradinho.UI
         private const string DieselClass = "is-diesel";
         private const string LowFuelClass = "is-low";
         private const string HiddenTouchClass = "touch-cluster-hidden";
+        private const string GradeUpClass = "grade-badge--up";
+        private const string GradeDownClass = "grade-badge--down";
         private const float MinimapRangeMeters = 360f;
         private const int MaxMinimapStopDots = 8;
         private const int MaxMinimapTrafficDots = 28;
@@ -103,6 +106,7 @@ namespace Quadradinho.UI
         private Label _speedValueLabel;
         private Label _gearBadgeLabel;
         private Label _massLabel;
+        private Label _gradeBadgeLabel;
 
         private VisualElement _closureModal;
         private Label _closureModalBody;
@@ -258,8 +262,9 @@ namespace Quadradinho.UI
                 rpmRatio01: 0.18f,
                 passengerCount: 8,
                 passengerCapacity: 15,
-                totalMassKg: 2701f,
-                clockText: "06:30 • CIRCUITO CENTRAL");
+                totalMassKg: 2730f,
+                clockText: "06:30 • CIRCUITO CENTRAL",
+                roadGrade: 0f);
         }
 
         public void SetTouchControlsVisible(bool visible)
@@ -301,7 +306,8 @@ namespace Quadradinho.UI
             int passengerCount,
             int passengerCapacity,
             float totalMassKg,
-            string clockText)
+            string clockText,
+            float roadGrade = 0f)
         {
             if (Root == null)
             {
@@ -357,7 +363,7 @@ namespace Quadradinho.UI
             if (_speedValueLabel != null) _speedValueLabel.text = $"{Mathf.RoundToInt(speedKmh)}";
             if (_gearBadgeLabel != null) _gearBadgeLabel.text = gearText;
             if (_rpmBarFill != null) _rpmBarFill.style.width = Length.Percent(Mathf.Clamp01(rpmRatio01) * 100f);
-            if (_massLabel != null) _massLabel.text = $"H200 • {totalMassKg / 1000f:0.00} t • {passengerCount} Pax";
+            UpdateMassAndGradeLabels(totalMassKg, passengerCount, roadGrade);
 
             UpdateShowcaseMinimap(clockText, isPetrol);
         }
@@ -428,6 +434,7 @@ namespace Quadradinho.UI
             _speedValueLabel = root.Q<Label>("speedValueLabel");
             _gearBadgeLabel = root.Q<Label>("gearBadgeLabel");
             _massLabel = root.Q<Label>("massLabel");
+            _gradeBadgeLabel = root.Q<Label>("gradeBadgeLabel");
 
             _closureModal = root.Q<VisualElement>("closureModal");
             _closureModalBody = root.Q<Label>("closureModalBody");
@@ -766,16 +773,43 @@ namespace Quadradinho.UI
                     : "Cabine [C]";
             }
 
+            float totalMass = fuelSystem.CurrentMassKg;
+            float liveGrade = vehicleController != null ? vehicleController.CurrentRoadGrade : fuelSystem.CurrentRoadGrade;
+
             if (vehicleController != null)
             {
                 if (_speedValueLabel != null) _speedValueLabel.text = $"{Mathf.RoundToInt(vehicleController.SpeedKmh)}";
                 if (_gearBadgeLabel != null) _gearBadgeLabel.text = vehicleController.IsReversing ? "R" : $"{vehicleController.CurrentGear}";
                 if (_rpmBarFill != null) _rpmBarFill.style.width = Length.Percent(Mathf.Clamp01(vehicleController.NormalizedRpm) * 100f);
-                float totalMass = spec.ComputeTotalMassKg(fuelSystem.PassengerCount);
-                if (_massLabel != null) _massLabel.text = $"H200 • {totalMass / 1000f:0.00} t • {fuelSystem.PassengerCount} Pax";
             }
 
+            UpdateMassAndGradeLabels(totalMass, fuelSystem.PassengerCount, liveGrade);
+
             RefreshMinimapAndStops(liveSpeedKmh);
+        }
+
+        private void UpdateMassAndGradeLabels(float totalMassKg, int passengerCount, float roadGrade)
+        {
+            if (_massLabel != null)
+            {
+                string tonnageText = (Mathf.Max(0f, totalMassKg) / 1000f)
+                    .ToString("0.00", CultureInfo.InvariantCulture)
+                    .Replace('.', ',');
+                _massLabel.text = $"{tonnageText} t • {passengerCount} Pax";
+            }
+
+            if (_gradeBadgeLabel != null)
+            {
+                int gradePct = Mathf.RoundToInt(roadGrade * 100f);
+                bool isUp = gradePct >= 1;
+                bool isDown = gradePct <= -1;
+
+                _gradeBadgeLabel.text = isUp
+                    ? $"+{gradePct}%"
+                    : (isDown ? $"{gradePct}%" : "0%");
+                _gradeBadgeLabel.EnableInClassList(GradeUpClass, isUp);
+                _gradeBadgeLabel.EnableInClassList(GradeDownClass, isDown);
+            }
         }
 
         private void InitializeMinimapPools()

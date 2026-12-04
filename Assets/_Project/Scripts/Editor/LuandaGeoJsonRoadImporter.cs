@@ -399,7 +399,10 @@ namespace Quadradinho.Editor
 
             Bounds mapBounds = ComputeRoadsBounds(roads);
 
-            // 1. Load offline elevation grid (skipped for FlatBase land heights) & create 513x513 Unity Terrain
+            // 1. Initialize unified mainland + Ilha de Luanda road-corridor landmass BEFORE terrain/water/scenery
+            LuandaCoastlineAndHorizonBuilder.SetRoadLandMask(roads);
+
+            // 2. Load offline elevation grid (skipped for FlatBase land heights) & create 513x513 Unity Terrain
             LuandaElevationFetcher.ElevationGridData elevationGrid = reliefMode == MapReliefMode.FlatBase
                 ? null
                 : LuandaElevationFetcher.LoadOfflineOrFallback();
@@ -407,20 +410,20 @@ namespace Quadradinho.Editor
                 LuandaCoastlineAndHorizonBuilder.CreateSmoothedTerrain(
                     mapBounds, elevationGrid, originLon, originLat, worldScale, effectiveVerticalScale, reliefMode);
 
-            // 2. Sanitize & solve road elevations according to MapReliefMode
+            // 3. Sanitize & solve road elevations according to MapReliefMode
             //    (FlatBase => strict Y=0.00f; SmoothRelief => terrain-driven draping at groundY+0.18m)
             LuandaRoadReliefSolverAndStructures.SanitizationSummary sanitization =
                 LuandaRoadReliefSolverAndStructures.SolveRoadElevations(
                     roads, terrainCtx, maxRoadGrade, reliefMode);
 
-            // 3. Carve/flatten Terrain under roads ONLY when ReliefWithStructures is active (SmoothRelief drapes directly on Terrain)
+            // 4. Carve/flatten Terrain under roads ONLY when ReliefWithStructures is active (SmoothRelief drapes directly on Terrain)
             if (reliefMode == MapReliefMode.ReliefWithStructures)
             {
                 LuandaCoastlineAndHorizonBuilder.CarveTerrainUnderRoads(terrainCtx, roads);
             }
 
-            // 4. Build coastal seawall & western BayWater tracking final coastal relief
-            LuandaCoastlineAndHorizonBuilder.BuildBayWaterAndSeawall(terrainCtx, mats.BayWater, mats.Curb);
+            // 5. Build coastal seawall (with openings at Chicala / road crossings) & Baía/Oceano water tracking unified landmass
+            LuandaCoastlineAndHorizonBuilder.BuildBayWaterAndSeawall(terrainCtx, mats.BayWater, mats.Curb, roads);
 
             // 5. Generate 3D road deck/curb/lane meshes & viaduct/tunnel concrete structures (skipped in FlatBase/SmoothRelief)
             int meshChunks = 0;
@@ -564,6 +567,10 @@ namespace Quadradinho.Editor
             float terBaseY = ter.transform.position.y;
             int totalProbesChecked = 0;
             int nodesBelowTerrain = 0;
+            int ilhaProbesChecked = 0;
+            int ilhaProbesBelowTerrain = 0;
+            int probesBelowBayWater = 0;
+            float minIlhaTerrainMarginOverWater = float.MaxValue;
             float worstMargin = float.MaxValue;
             string worstMarginRoadName = string.Empty;
             float maxActualGrade = 0f;
@@ -579,6 +586,18 @@ namespace Quadradinho.Editor
                     worstMarginRoadName = roadName;
                 }
                 if (probe.y < sampledY) nodesBelowTerrain++;
+                if (probe.y < BayWaterElevationY) probesBelowBayWater++;
+
+                if (LuandaCoastlineAndHorizonBuilder.MainlandSignedLandDistance(probe.x, probe.z) < 12f)
+                {
+                    ilhaProbesChecked++;
+                    if (probe.y < sampledY) ilhaProbesBelowTerrain++;
+                    float waterClearance = sampledY - BayWaterElevationY;
+                    if (waterClearance < minIlhaTerrainMarginOverWater)
+                    {
+                        minIlhaTerrainMarginOverWater = waterClearance;
+                    }
+                }
                 totalProbesChecked++;
             }
 
@@ -654,6 +673,9 @@ namespace Quadradinho.Editor
                 }
             }
 
+            string ilhaClearanceStr = ilhaProbesChecked > 0
+                ? $"{minIlhaTerrainMarginOverWater:F2}m acima de BayWaterY (sondas Ilha/Chicala={ilhaProbesBelowTerrain}/{ilhaProbesChecked})"
+                : "N/A";
             string summary =
                 $"[Quadradinho] Validação Geométrica 03_Luanda_RealMap ({reliefMode}): " +
                 $"TerrainY=[{terrainMinY:F2}m..{terrainMaxY:F2}m] (terra [{landMinY:F2}m..{landMaxY:F2}m]), " +
@@ -664,13 +686,15 @@ namespace Quadradinho.Editor
                 $"Mantidos: viadutos={sanitization.RealViaductsKept} / túneis={sanitization.RealTunnelsKept}, " +
                 $"Nivelados={sanitization.TotalLeveledToSurface} (pontes={sanitization.MicroBridgesLeveled}, túneis={sanitization.MicroTunnelsLeveled}, rampas={sanitization.UnsafeApproachLeveled}), " +
                 $"Declive máx={maxActualGrade * 100f:F2}% ('{maxGradeRoadName}'), " +
-                $"Sondas @3m (centro+bordas) abaixo do terreno={nodesBelowTerrain}/{totalProbesChecked} (margem mínima={worstMargin:F3}m em '{worstMarginRoadName}').";
+                $"Sondas @3m abaixo do terreno={nodesBelowTerrain}/{totalProbesChecked} (margem mínima={worstMargin:F3}m em '{worstMarginRoadName}'), " +
+                $"Estradas submersas (<BayWaterY)={probesBelowBayWater}/{totalProbesChecked}, " +
+                $"Ilha+Chicala cota seca min={ilhaClearanceStr}.";
 
             bool isSmoothRelief = reliefMode == MapReliefMode.SmoothRelief;
             bool gradeExceeded = isSmoothRelief ? (maxActualGrade > 0.055f) : (!enableGradeSeparatedStructures && maxActualGrade > 0.080f);
             bool marginLow = isSmoothRelief && worstMargin < 0.10f;
 
-            if (nodesBelowTerrain > 0)
+            if (nodesBelowTerrain > 0 || probesBelowBayWater > 0)
             {
                 Debug.LogError(summary);
             }
@@ -710,6 +734,7 @@ namespace Quadradinho.Editor
 
             MaterialsBundle mats = LoadMaterials();
             List<RoadFeatureData> roads = ParseGeoJsonRoads(fullPath, worldScale, originLon: originLon, originLat: originLat);
+            LuandaCoastlineAndHorizonBuilder.SetRoadLandMask(roads);
             Bounds mapBounds = ComputeRoadsBounds(roads);
 
             Terrain activeTerrain = Terrain.activeTerrain;
