@@ -345,9 +345,12 @@ namespace Quadradinho.Editor
                     }
                 }
 
-                // 3-pass smoothing to remove satellite DEM stair-stepping followed by 30-pass 7% slope clamp
+                // 3-pass smoothing to remove satellite DEM stair-stepping followed by directional slope clamp
                 SmoothHeightmapThreePasses(worldHeights, res);
-                ClampTerrainSlopes(worldHeights, res, minX, minZ, stepX, stepZ, maxSlope: 0.07f, passes: 30);
+                bool isSmoothRelief = reliefMode == LuandaGeoJsonRoadImporter.MapReliefMode.SmoothRelief;
+                float slopeLimit = isSmoothRelief ? 0.05f : 0.07f;
+                int slopeClampPasses = isSmoothRelief ? 40 : 30;
+                ClampTerrainSlopes(worldHeights, res, minX, minZ, stepX, stepZ, maxSlope: slopeLimit, passes: slopeClampPasses);
                 EnforceCoastalSubmersion(worldHeights, res, minX, minZ, stepX, stepZ);
             }
 
@@ -359,7 +362,7 @@ namespace Quadradinho.Editor
             var terrain = terrainGo.GetComponent<Terrain>();
             terrain.materialTemplate = EnsureTerrainMaterial();
             terrain.drawTreesAndFoliage = false;
-            terrain.heightmapPixelError = 1.5f;
+            terrain.heightmapPixelError = reliefMode == LuandaGeoJsonRoadImporter.MapReliefMode.SmoothRelief ? 1.0f : 1.5f;
             terrain.basemapDistance = 1200f;
             terrain.shadowCastingMode = ShadowCastingMode.On;
 

@@ -23,12 +23,9 @@ namespace Quadradinho.Editor
         private const float MinTunnelBothSidesRampMeters = 40.0f;
         private const float MaxCollinearRampAngleDeg = 35.0f;
         private const float PortalMergeDistanceMeters = 0.65f;
-        private const float SpatialMergeDistanceMeters = 0.75f;
-        private const float TJunctionSnapDistanceMeters = 2.5f;
-        private const float MinJunctionPadRadiusMeters = 8.5f;
         private const float TunnelDepthMeters = 4.2f;
 
-        private const float NormalSegmentMaxLengthMeters = 6.0f;
+        private const float NormalSegmentMaxLengthMeters = 4.0f;
         private const float StructureSegmentMaxLengthMeters = 4.5f;
 
         private const float ViaductDeckThicknessMeters = 0.72f;
@@ -44,15 +41,13 @@ namespace Quadradinho.Editor
             public readonly float Length2D;
             public readonly bool IsBridge;
             public readonly bool IsTunnel;
-            public readonly bool IsRigid;
 
-            public GraphEdge(int toVertex, float length2D, bool isBridge, bool isTunnel, bool isRigid = false)
+            public GraphEdge(int toVertex, float length2D, bool isBridge, bool isTunnel)
             {
                 ToVertex = toVertex;
                 Length2D = length2D;
                 IsBridge = isBridge;
                 IsTunnel = isTunnel;
-                IsRigid = isRigid;
             }
         }
 
@@ -226,7 +221,7 @@ namespace Quadradinho.Editor
 
             if (reliefMode == LuandaGeoJsonRoadImporter.MapReliefMode.SmoothRelief)
             {
-                return SolveSmoothRelief(roads, terrainCtx, Mathf.Clamp(maxRoadGrade, 0.03f, 0.25f));
+                return SolveSmoothRelief(roads, terrainCtx);
             }
 
             bool enableGradeSeparatedStructures = reliefMode == LuandaGeoJsonRoadImporter.MapReliefMode.ReliefWithStructures;
@@ -516,10 +511,11 @@ namespace Quadradinho.Editor
 
         private static SanitizationSummary SolveSmoothRelief(
             List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
-            LuandaCoastlineAndHorizonBuilder.TerrainHeightContext terrainCtx,
-            float clampedGrade)
+            LuandaCoastlineAndHorizonBuilder.TerrainHeightContext terrainCtx)
         {
-            // 1. Subdivide all roads uniformly at 6.0m and level all bridge/tunnel/layer tags to layer = 0
+            const float RoadDrapedOffsetMeters = 0.18f;
+
+            // 1. Subdivide all roads uniformly at <= 4.0m and level all bridge/tunnel/layer tags to layer = 0
             for (int r = 0; r < roads.Count; r++)
             {
                 roads[r].Points = SubdividePolyline(roads[r].Points, NormalSegmentMaxLengthMeters);
@@ -527,568 +523,36 @@ namespace Quadradinho.Editor
 
             SanitizationSummary summary = SanitizeStructures(roads, enableGradeSeparatedStructures: false);
 
-            // 2. Real 3x3 spatial merge (<= 0.75m) avoiding cell-boundary rounding misses
-            var cellBuckets = new Dictionary<(int cx, int cz), List<int>>(4096);
-            var vertPosXZ = new List<Vector2>(16384);
-            var vertAdj = new List<List<GraphEdge>>(16384);
-            var vertMaxHalfWidth = new List<float>(16384);
-            var roadVertexIndices = new int[roads.Count][];
-            int mergedVerticesCount = 0;
-            float mergeSq = SpatialMergeDistanceMeters * SpatialMergeDistanceMeters;
-
-            int GetOrAddSpatialVertex(Vector3 pt, float halfW)
-            {
-                var p2 = new Vector2(pt.x, pt.z);
-                int cx = Mathf.FloorToInt(pt.x);
-                int cz = Mathf.FloorToInt(pt.z);
-                int bestIdx = -1;
-                float bestSq = mergeSq;
-
-                for (int dz = -1; dz <= 1; dz++)
-                {
-                    for (int dx = -1; dx <= 1; dx++)
-                    {
-                        if (!cellBuckets.TryGetValue((cx + dx, cz + dz), out List<int> list))
-                        {
-                            continue;
-                        }
-                        for (int k = 0; k < list.Count; k++)
-                        {
-                            int cand = list[k];
-                            float dSq = (vertPosXZ[cand] - p2).sqrMagnitude;
-                            if (dSq <= bestSq)
-                            {
-                                bestSq = dSq;
-                                bestIdx = cand;
-                            }
-                        }
-                    }
-                }
-
-                if (bestIdx >= 0)
-                {
-                    if (halfW > vertMaxHalfWidth[bestIdx])
-                    {
-                        vertMaxHalfWidth[bestIdx] = halfW;
-                    }
-                    mergedVerticesCount++;
-                    return bestIdx;
-                }
-
-                int idx = vertPosXZ.Count;
-                vertPosXZ.Add(p2);
-                vertAdj.Add(new List<GraphEdge>(4));
-                vertMaxHalfWidth.Add(halfW);
-                var cellKey = (cx, cz);
-                if (!cellBuckets.TryGetValue(cellKey, out List<int> bucket))
-                {
-                    bucket = new List<int>(4);
-                    cellBuckets[cellKey] = bucket;
-                }
-                bucket.Add(idx);
-                return idx;
-            }
+            // 2. Terrain-Driven Draping (Fonte Única de Altura): every road vertex samples the same
+            //    continuous pre-smoothed Unity Terrain height function + 0.18m deck clearance.
+            Terrain terrain = terrainCtx.TerrainComponent;
+            float terrainBaseY = terrain.transform.position.y;
 
             for (int r = 0; r < roads.Count; r++)
             {
                 var road = roads[r];
-                float halfW = road.WidthMeters * 0.5f;
-                int count = road.Points.Length;
-                var indices = new int[count];
-                for (int i = 0; i < count; i++)
-                {
-                    indices[i] = GetOrAddSpatialVertex(road.Points[i], halfW);
-                }
-                roadVertexIndices[r] = indices;
-            }
-
-            // 3. Build deduplicated undirected edges so vertAdj[v].Count is exact topological degree
-            var edgesU = new List<int>(16384);
-            var edgesV = new List<int>(16384);
-            var edgesLen = new List<float>(16384);
-            var edgesRigid = new List<bool>(16384);
-            var pairToEdgeIdx = new Dictionary<(int a, int b), int>(16384);
-
-            void AddUndirectedEdge(int u, int v, float d, bool isRigid)
-            {
-                if (u == v) return;
-                var pairKey = u < v ? (u, v) : (v, u);
-                if (pairToEdgeIdx.TryGetValue(pairKey, out int existingIdx))
-                {
-                    if (d < edgesLen[existingIdx]) edgesLen[existingIdx] = d;
-                    if (isRigid && !edgesRigid[existingIdx])
-                    {
-                        edgesRigid[existingIdx] = true;
-                        MarkEdgeRigidInAdjacency(vertAdj, u, v);
-                        MarkEdgeRigidInAdjacency(vertAdj, v, u);
-                    }
-                    return;
-                }
-
-                pairToEdgeIdx[pairKey] = edgesLen.Count;
-                edgesU.Add(u);
-                edgesV.Add(v);
-                edgesLen.Add(d);
-                edgesRigid.Add(isRigid);
-                vertAdj[u].Add(new GraphEdge(v, d, isBridge: false, isTunnel: false, isRigid: isRigid));
-                vertAdj[v].Add(new GraphEdge(u, d, isBridge: false, isTunnel: false, isRigid: isRigid));
-            }
-
-            for (int r = 0; r < roads.Count; r++)
-            {
-                var road = roads[r];
-                int[] indices = roadVertexIndices[r];
-                for (int i = 0; i < indices.Length - 1; i++)
-                {
-                    int u = indices[i];
-                    int v = indices[i + 1];
-                    if (u == v) continue;
-
-                    float dVert = Vector2.Distance(vertPosXZ[u], vertPosXZ[v]);
-                    float dReal = Vector2.Distance(
-                        new Vector2(road.Points[i].x, road.Points[i].z),
-                        new Vector2(road.Points[i + 1].x, road.Points[i + 1].z));
-                    float d = Mathf.Min(dVert, dReal);
-                    if (d < 0.01f) continue;
-                    AddUndirectedEdge(u, v, d, isRigid: false);
-                }
-            }
-
-            // 4. T-junction snapping: connect free endpoints (deg == 1) within <= 2.5m of another road segment
-            var roadBoundsXZ = new (float minX, float maxX, float minZ, float maxZ)[roads.Count];
-            for (int r = 0; r < roads.Count; r++)
-            {
-                Vector3[] pts = roads[r].Points;
-                float minX = float.MaxValue, maxX = float.MinValue;
-                float minZ = float.MaxValue, maxZ = float.MinValue;
-                for (int i = 0; i < pts.Length; i++)
-                {
-                    if (pts[i].x < minX) minX = pts[i].x;
-                    if (pts[i].x > maxX) maxX = pts[i].x;
-                    if (pts[i].z < minZ) minZ = pts[i].z;
-                    if (pts[i].z > maxZ) maxZ = pts[i].z;
-                }
-                roadBoundsXZ[r] = (minX, maxX, minZ, maxZ);
-            }
-
-            int rigidTJunctionLinks = 0;
-            float snapMaxSq = TJunctionSnapDistanceMeters * TJunctionSnapDistanceMeters;
-            for (int r = 0; r < roads.Count; r++)
-            {
-                var road = roads[r];
-                int[] indices = roadVertexIndices[r];
-                if (indices.Length < 2) continue;
-                float selfHalfW = road.WidthMeters * 0.5f;
-
-                for (int endPass = 0; endPass < 2; endPass++)
-                {
-                    int endIdx = endPass == 0 ? 0 : indices.Length - 1;
-                    int u = indices[endIdx];
-                    if (vertAdj[u].Count != 1) continue;
-
-                    Vector2 p2 = vertPosXZ[u];
-                    float bestSegDistSq = snapMaxSq;
-                    int bestTargetVertex = -1;
-                    float bestTargetHalfW = 0f;
-
-                    for (int otherIdx = 0; otherIdx < roads.Count; otherIdx++)
-                    {
-                        if (otherIdx == r) continue;
-                        var b = roadBoundsXZ[otherIdx];
-                        if (p2.x < b.minX - TJunctionSnapDistanceMeters || p2.x > b.maxX + TJunctionSnapDistanceMeters ||
-                            p2.y < b.minZ - TJunctionSnapDistanceMeters || p2.y > b.maxZ + TJunctionSnapDistanceMeters)
-                        {
-                            continue;
-                        }
-
-                        var other = roads[otherIdx];
-                        int[] oIndices = roadVertexIndices[otherIdx];
-                        for (int j = 0; j < oIndices.Length - 1; j++)
-                        {
-                            int ov0 = oIndices[j];
-                            int ov1 = oIndices[j + 1];
-                            if (ov0 == u || ov1 == u) continue;
-
-                            Vector2 closest = ClosestPointOnSegment2D(p2, vertPosXZ[ov0], vertPosXZ[ov1]);
-                            float segDistSq = (p2 - closest).sqrMagnitude;
-                            if (segDistSq <= bestSegDistSq)
-                            {
-                                bestSegDistSq = segDistSq;
-                                float d0Sq = (p2 - vertPosXZ[ov0]).sqrMagnitude;
-                                float d1Sq = (p2 - vertPosXZ[ov1]).sqrMagnitude;
-                                bestTargetVertex = d0Sq <= d1Sq ? ov0 : ov1;
-                                bestTargetHalfW = other.WidthMeters * 0.5f;
-                            }
-                        }
-                    }
-
-                    if (bestTargetVertex >= 0 && bestTargetVertex != u)
-                    {
-                        var pairKey = u < bestTargetVertex ? (u, bestTargetVertex) : (bestTargetVertex, u);
-                        if (!pairToEdgeIdx.ContainsKey(pairKey))
-                        {
-                            float linkLen = Vector2.Distance(p2, vertPosXZ[bestTargetVertex]);
-                            AddUndirectedEdge(u, bestTargetVertex, linkLen, isRigid: true);
-                            vertMaxHalfWidth[bestTargetVertex] = Mathf.Max(vertMaxHalfWidth[bestTargetVertex], selfHalfW);
-                            vertMaxHalfWidth[u] = Mathf.Max(vertMaxHalfWidth[u], bestTargetHalfW);
-                            rigidTJunctionLinks++;
-                        }
-                    }
-                }
-            }
-
-            // 5. Sample pre-carve Terrain heights & run 12 smoothing passes + 80 pure grade-clamp passes
-            int vCount = vertPosXZ.Count;
-            var rawGroundY = new float[vCount];
-            var solvedGroundY = new float[vCount];
-            for (int v = 0; v < vCount; v++)
-            {
-                float gy = terrainCtx.SampleWorldY(vertPosXZ[v].x, vertPosXZ[v].y);
-                rawGroundY[v] = gy;
-                solvedGroundY[v] = gy;
-            }
-
-            var nextY = new float[vCount];
-            const int smoothingPasses = 12;
-            for (int pass = 0; pass < smoothingPasses; pass++)
-            {
-                for (int v = 0; v < vCount; v++)
-                {
-                    List<GraphEdge> neighbors = vertAdj[v];
-                    if (neighbors.Count == 0)
-                    {
-                        nextY[v] = solvedGroundY[v];
-                        continue;
-                    }
-
-                    float weightedSum = 0f;
-                    float weightSum = 0f;
-                    for (int k = 0; k < neighbors.Count; k++)
-                    {
-                        GraphEdge edge = neighbors[k];
-                        float w = edge.IsRigid ? 4.0f : (1f / Mathf.Max(1.0f, edge.Length2D));
-                        weightedSum += solvedGroundY[edge.ToVertex] * w;
-                        weightSum += w;
-                    }
-
-                    float neighborAvg = weightedSum / weightSum;
-                    float target = Mathf.Lerp(neighborAvg, rawGroundY[v], 0.25f);
-                    nextY[v] = Mathf.Lerp(solvedGroundY[v], target, 0.45f);
-                }
-
-                for (int v = 0; v < vCount; v++)
-                {
-                    solvedGroundY[v] = nextY[v];
-                }
-            }
-
-            RunGradeClampPasses(
-                solvedGroundY, edgesU, edgesV, edgesLen, edgesRigid, clampedGrade,
-                minPasses: 80, maxPasses: 240, isLocked: null);
-
-            // 6. Flat Junction Pads: identify nodes with degree >= 3, solve pad-aware plateaus so every
-            //    pad is flat and every remaining corridor span between pads obeys <= clampedGrade, then lock
-            //    pad vertices and run 30 final grade-clamp passes on free segments.
-            var junctionNodes = new List<int>(512);
-            for (int v = 0; v < vCount; v++)
-            {
-                if (vertAdj[v].Count >= 3)
-                {
-                    junctionNodes.Add(v);
-                }
-            }
-
-            var isJunctionPad = new bool[vCount];
-            var nearestJunctionOwner = new int[vCount];
-            var nearestJunctionDist = new float[vCount];
-            for (int v = 0; v < vCount; v++)
-            {
-                nearestJunctionOwner[v] = -1;
-                nearestJunctionDist[v] = float.MaxValue;
-            }
-
-            var bfsQueue = new Queue<(int node, float graphDist)>(32);
-            var visitedBestDist = new Dictionary<int, float>(32);
-
-            for (int jIdx = 0; jIdx < junctionNodes.Count; jIdx++)
-            {
-                int jVert = junctionNodes[jIdx];
-                float padRadius = Mathf.Max(MinJunctionPadRadiusMeters, vertMaxHalfWidth[jVert] + 2.5f);
-                float maxGraphDist = padRadius * 1.45f;
-                Vector2 jPos = vertPosXZ[jVert];
-
-                bfsQueue.Clear();
-                visitedBestDist.Clear();
-                bfsQueue.Enqueue((jVert, 0f));
-                visitedBestDist[jVert] = 0f;
-
-                while (bfsQueue.Count > 0)
-                {
-                    var (cur, curGraphDist) = bfsQueue.Dequeue();
-                    float euclid = Vector2.Distance(vertPosXZ[cur], jPos);
-                    if (euclid <= padRadius)
-                    {
-                        isJunctionPad[cur] = true;
-                        if (euclid < nearestJunctionDist[cur])
-                        {
-                            nearestJunctionDist[cur] = euclid;
-                            nearestJunctionOwner[cur] = jVert;
-                        }
-                    }
-
-                    List<GraphEdge> adj = vertAdj[cur];
-                    for (int k = 0; k < adj.Count; k++)
-                    {
-                        GraphEdge edge = adj[k];
-                        float nextGraphDist = curGraphDist + (edge.IsRigid ? 0f : edge.Length2D);
-                        if (nextGraphDist > maxGraphDist) continue;
-                        if (Vector2.Distance(vertPosXZ[edge.ToVertex], jPos) > padRadius) continue;
-
-                        if (!visitedBestDist.TryGetValue(edge.ToVertex, out float prevDist) || nextGraphDist < prevDist)
-                        {
-                            visitedBestDist[edge.ToVertex] = nextGraphDist;
-                            bfsQueue.Enqueue((edge.ToVertex, nextGraphDist));
-                        }
-                    }
-                }
-            }
-
-            // Collapse each Flat Junction Pad into a single rigid super-node so multi-vertex pads slide as
-            // true flat plateaus and every inter-pad corridor span converges strictly to <= clampedGrade.
-            var superIdOfVertex = new int[vCount];
-            var junctionToSuperId = new Dictionary<int, int>(junctionNodes.Count);
-            var superYList = new List<float>(vCount);
-            for (int jIdx = 0; jIdx < junctionNodes.Count; jIdx++)
-            {
-                int jVert = junctionNodes[jIdx];
-                if (!junctionToSuperId.ContainsKey(jVert))
-                {
-                    junctionToSuperId[jVert] = superYList.Count;
-                    superYList.Add(solvedGroundY[jVert]);
-                }
-            }
-
-            for (int v = 0; v < vCount; v++)
-            {
-                int owner = nearestJunctionOwner[v];
-                if (owner >= 0 && junctionToSuperId.TryGetValue(owner, out int padSuperId))
-                {
-                    superIdOfVertex[v] = padSuperId;
-                }
-                else
-                {
-                    superIdOfVertex[v] = superYList.Count;
-                    superYList.Add(solvedGroundY[v]);
-                }
-            }
-
-            var superEdgesU = new List<int>(edgesU.Count);
-            var superEdgesV = new List<int>(edgesV.Count);
-            var superEdgesLen = new List<float>(edgesLen.Count);
-            var superEdgesRigid = new List<bool>(edgesRigid.Count);
-            var superPairToIdx = new Dictionary<(int a, int b), int>(edgesU.Count);
-
-            for (int e = 0; e < edgesU.Count; e++)
-            {
-                int su = superIdOfVertex[edgesU[e]];
-                int sv = superIdOfVertex[edgesV[e]];
-                if (su == sv) continue;
-
-                var pairKey = su < sv ? (su, sv) : (sv, su);
-                if (superPairToIdx.TryGetValue(pairKey, out int existingIdx))
-                {
-                    if (edgesLen[e] < superEdgesLen[existingIdx]) superEdgesLen[existingIdx] = edgesLen[e];
-                    if (edgesRigid[e]) superEdgesRigid[existingIdx] = true;
-                }
-                else
-                {
-                    superPairToIdx[pairKey] = superEdgesLen.Count;
-                    superEdgesU.Add(su);
-                    superEdgesV.Add(sv);
-                    superEdgesLen.Add(edgesLen[e]);
-                    superEdgesRigid.Add(edgesRigid[e]);
-                }
-            }
-
-            float[] superY = superYList.ToArray();
-            RunGradeClampPasses(
-                superY, superEdgesU, superEdgesV, superEdgesLen, superEdgesRigid, clampedGrade * 0.92f,
-                minPasses: 100, maxPasses: 400, isLocked: null);
-
-            for (int v = 0; v < vCount; v++)
-            {
-                solvedGroundY[v] = superY[superIdOfVertex[v]];
-            }
-
-            // Compute final consensual pad heights (exact Y_junction on isolated pads; smooth tent-tapered
-            // inverse-distance average when a vertex lies within <= padRadius of multiple close junctions)
-            var padWeightSum = new float[vCount];
-            var padTargetSum = new float[vCount];
-            for (int jIdx = 0; jIdx < junctionNodes.Count; jIdx++)
-            {
-                int jVert = junctionNodes[jIdx];
-                float yJunction = superY[junctionToSuperId[jVert]];
-                float padRadius = Mathf.Max(MinJunctionPadRadiusMeters, vertMaxHalfWidth[jVert] + 2.5f);
-                float maxGraphDist = padRadius * 1.45f;
-                Vector2 jPos = vertPosXZ[jVert];
-
-                bfsQueue.Clear();
-                visitedBestDist.Clear();
-                bfsQueue.Enqueue((jVert, 0f));
-                visitedBestDist[jVert] = 0f;
-
-                while (bfsQueue.Count > 0)
-                {
-                    var (cur, curGraphDist) = bfsQueue.Dequeue();
-                    float euclid = Vector2.Distance(vertPosXZ[cur], jPos);
-                    if (euclid <= padRadius && isJunctionPad[cur])
-                    {
-                        float w = Mathf.Max(0.01f, 1f - euclid / (padRadius + 0.05f)) / Mathf.Max(0.5f, euclid);
-                        padWeightSum[cur] += w;
-                        padTargetSum[cur] += yJunction * w;
-                    }
-
-                    List<GraphEdge> adj = vertAdj[cur];
-                    for (int k = 0; k < adj.Count; k++)
-                    {
-                        GraphEdge edge = adj[k];
-                        float nextGraphDist = curGraphDist + (edge.IsRigid ? 0f : edge.Length2D);
-                        if (nextGraphDist > maxGraphDist) continue;
-                        if (Vector2.Distance(vertPosXZ[edge.ToVertex], jPos) > padRadius) continue;
-
-                        if (!visitedBestDist.TryGetValue(edge.ToVertex, out float prevDist) || nextGraphDist < prevDist)
-                        {
-                            visitedBestDist[edge.ToVertex] = nextGraphDist;
-                            bfsQueue.Enqueue((edge.ToVertex, nextGraphDist));
-                        }
-                    }
-                }
-            }
-
-            int padVerticesCount = 0;
-            for (int v = 0; v < vCount; v++)
-            {
-                if (isJunctionPad[v] && padWeightSum[v] > 0f)
-                {
-                    solvedGroundY[v] = padTargetSum[v] / padWeightSum[v];
-                    padVerticesCount++;
-                }
-            }
-
-            // 30 final passes of grade clamp keeping Flat Junction Pad vertices locked
-            RunGradeClampPasses(
-                solvedGroundY, edgesU, edgesV, edgesLen, edgesRigid, clampedGrade,
-                minPasses: 30, maxPasses: 30, isLocked: isJunctionPad);
-
-            // 7. Write exact consensual heights back to all road polylines and measure max pre-carve deviation
-            float maxPreCarveDev = 0f;
-            for (int r = 0; r < roads.Count; r++)
-            {
-                var road = roads[r];
-                int[] indices = roadVertexIndices[r];
-                int count = road.Points.Length;
+                Vector3[] pts = road.Points;
+                int count = pts.Length;
                 road.SurfaceGroundYs = new float[count];
                 road.StructureOffsets = new float[count];
                 road.BaseY = 0f;
 
                 for (int i = 0; i < count; i++)
                 {
-                    int v = indices[i];
-                    float y = solvedGroundY[v];
-                    road.Points[i].y = y;
-                    road.SurfaceGroundYs[i] = y;
+                    Vector3 p = pts[i];
+                    float groundY = terrain.SampleHeight(p) + terrainBaseY;
+                    road.SurfaceGroundYs[i] = groundY;
+                    road.Points[i].y = groundY + RoadDrapedOffsetMeters;
                     road.StructureOffsets[i] = 0f;
-
-                    float dev = Mathf.Abs(y - rawGroundY[v]);
-                    if (dev > maxPreCarveDev)
-                    {
-                        maxPreCarveDev = dev;
-                    }
                 }
             }
 
             return summary.WithReliefMetrics(
-                junctionNodes.Count,
-                padVerticesCount,
-                mergedVerticesCount,
-                rigidTJunctionLinks,
-                maxPreCarveDev);
-        }
-
-        private static void MarkEdgeRigidInAdjacency(List<List<GraphEdge>> vertAdj, int from, int to)
-        {
-            List<GraphEdge> list = vertAdj[from];
-            for (int i = 0; i < list.Count; i++)
-            {
-                if (list[i].ToVertex == to)
-                {
-                    list[i] = new GraphEdge(to, list[i].Length2D, list[i].IsBridge, list[i].IsTunnel, isRigid: true);
-                    break;
-                }
-            }
-        }
-
-        private static void RunGradeClampPasses(
-            float[] heights,
-            List<int> edgesU,
-            List<int> edgesV,
-            List<float> edgesLen,
-            List<bool> edgesRigid,
-            float clampedGrade,
-            int minPasses,
-            int maxPasses,
-            bool[] isLocked)
-        {
-            int eCount = edgesU.Count;
-            for (int pass = 0; pass < maxPasses; pass++)
-            {
-                bool reverse = (pass % 2) == 1;
-                float maxPassExcess = 0f;
-
-                for (int idx = 0; idx < eCount; idx++)
-                {
-                    int e = reverse ? (eCount - 1 - idx) : idx;
-                    int u = edgesU[e];
-                    int v = edgesV[e];
-                    bool lockU = isLocked != null && isLocked[u];
-                    bool lockV = isLocked != null && isLocked[v];
-                    if (lockU && lockV) continue;
-
-                    bool isRigid = edgesRigid != null && edgesRigid[e];
-                    float maxDy = isRigid ? 0f : clampedGrade * edgesLen[e];
-                    float dy = heights[v] - heights[u];
-                    float excessTotal = Mathf.Abs(dy) - maxDy;
-
-                    if (excessTotal > 0f)
-                    {
-                        if (excessTotal > maxPassExcess)
-                        {
-                            maxPassExcess = excessTotal;
-                        }
-
-                        float sign = dy >= 0f ? 1f : -1f;
-                        if (lockU)
-                        {
-                            heights[v] -= sign * excessTotal;
-                        }
-                        else if (lockV)
-                        {
-                            heights[u] += sign * excessTotal;
-                        }
-                        else
-                        {
-                            float halfExcess = excessTotal * 0.5f;
-                            heights[u] += sign * halfExcess;
-                            heights[v] -= sign * halfExcess;
-                        }
-                    }
-                }
-
-                if (pass + 1 >= minPasses && maxPassExcess <= 0.0002f)
-                {
-                    break;
-                }
-            }
+                flattenedJunctionPadCount: 0,
+                junctionPadVerticesCount: 0,
+                mergedVerticesCount: 0,
+                rigidTJunctionLinksCount: 0,
+                maxRoadPreCarveDeviationMeters: RoadDrapedOffsetMeters);
         }
 
         private static bool TryFindNearestGroundVertex(

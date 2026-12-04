@@ -20,12 +20,14 @@ namespace Quadradinho.Editor
             public readonly Vector2 A;
             public readonly Vector2 B;
             public readonly float HalfWidth;
+            public readonly bool IsMainAvenue;
 
-            public RoadSegmentEntry(Vector3 a, Vector3 b, float halfWidth)
+            public RoadSegmentEntry(Vector3 a, Vector3 b, float halfWidth, bool isMainAvenue)
             {
                 A = new Vector2(a.x, a.z);
                 B = new Vector2(b.x, b.z);
                 HalfWidth = halfWidth;
+                IsMainAvenue = isMainAvenue;
             }
         }
 
@@ -42,10 +44,11 @@ namespace Quadradinho.Editor
                 {
                     var road = roads[r];
                     float halfW = road.WidthMeters * 0.5f;
+                    bool isMainAvenue = road.Hierarchy == LuandaGeoJsonRoadImporter.RoadHierarchyGroup.TrunkPrimary;
                     Vector3[] pts = road.Points;
                     for (int i = 0; i < pts.Length - 1; i++)
                     {
-                        AddSegment(pts[i], pts[i + 1], halfW);
+                        AddSegment(pts[i], pts[i + 1], halfW, isMainAvenue);
                     }
                 }
 
@@ -53,18 +56,18 @@ namespace Quadradinho.Editor
                 {
                     for (int g = 0; g < ghostRoads.Count; g++)
                     {
-                        AddSegment(ghostRoads[g].Start, ghostRoads[g].End, ghostRoads[g].WidthMeters * 0.5f);
+                        AddSegment(ghostRoads[g].Start, ghostRoads[g].End, ghostRoads[g].WidthMeters * 0.5f, isMainAvenue: false);
                     }
                 }
             }
 
-            private void AddSegment(Vector3 a, Vector3 b, float halfW)
+            private void AddSegment(Vector3 a, Vector3 b, float halfW, bool isMainAvenue)
             {
                 int segIndex = _segments.Count;
-                var seg = new RoadSegmentEntry(a, b, halfW);
+                var seg = new RoadSegmentEntry(a, b, halfW, isMainAvenue);
                 _segments.Add(seg);
 
-                float pad = halfW + 2f;
+                float pad = halfW + (isMainAvenue ? 5f : 2f);
                 int minBx = Mathf.FloorToInt((Mathf.Min(seg.A.x, seg.B.x) - pad) / SpatialBucketSize);
                 int maxBx = Mathf.FloorToInt((Mathf.Max(seg.A.x, seg.B.x) + pad) / SpatialBucketSize);
                 int minBz = Mathf.FloorToInt((Mathf.Min(seg.A.y, seg.B.y) - pad) / SpatialBucketSize);
@@ -85,12 +88,67 @@ namespace Quadradinho.Editor
                 }
             }
 
-            public float ComputeNearestEdgeClearance(float x, float z)
+            public float ComputeNearestEdgeClearance(float x, float z, float extraMainAvenueMargin = 0f)
+            {
+                return EvaluatePointClearance(x, z, extraMainAvenueMargin, out _);
+            }
+
+            public bool IsOrientedFootprintClear(
+                float cx,
+                float cz,
+                Quaternion rotation,
+                float sizeX,
+                float sizeZ,
+                float requiredMarginMeters,
+                out float minClearance,
+                out Vector2 pushAwayDirXZ,
+                float extraMainAvenueMargin = 0f)
+            {
+                float hx = sizeX * 0.5f;
+                float hz = sizeZ * 0.5f;
+
+                Vector3 r3 = rotation * Vector3.right;
+                Vector3 f3 = rotation * Vector3.forward;
+                Vector2 r2 = new Vector2(r3.x, r3.z);
+                if (r2.sqrMagnitude > 0.0001f) r2.Normalize();
+                else r2 = Vector2.right;
+
+                Vector2 f2 = new Vector2(f3.x, f3.z);
+                if (f2.sqrMagnitude > 0.0001f) f2.Normalize();
+                else f2 = Vector2.up;
+
+                minClearance = float.MaxValue;
+                Vector2 worstPush = Vector2.zero;
+
+                for (int iz = -1; iz <= 1; iz++)
+                {
+                    for (int ix = -1; ix <= 1; ix++)
+                    {
+                        Vector2 sample = new Vector2(cx, cz) + r2 * (ix * hx) + f2 * (iz * hz);
+                        float clr = EvaluatePointClearance(sample.x, sample.y, extraMainAvenueMargin, out Vector2 ptPush);
+                        if (clr < minClearance)
+                        {
+                            minClearance = clr;
+                            worstPush = ptPush;
+                        }
+                    }
+                }
+
+                pushAwayDirXZ = worstPush.sqrMagnitude > 0.0001f ? worstPush.normalized : Vector2.right;
+                return minClearance >= requiredMarginMeters;
+            }
+
+            private float EvaluatePointClearance(
+                float x,
+                float z,
+                float extraMainAvenueMargin,
+                out Vector2 pushAwayXZ)
             {
                 int bx = Mathf.FloorToInt(x / SpatialBucketSize);
                 int bz = Mathf.FloorToInt(z / SpatialBucketSize);
                 var p = new Vector2(x, z);
                 float minClearance = float.MaxValue;
+                pushAwayXZ = Vector2.zero;
 
                 for (int dz = -1; dz <= 1; dz++)
                 {
@@ -104,11 +162,27 @@ namespace Quadradinho.Editor
                         for (int k = 0; k < indices.Count; k++)
                         {
                             RoadSegmentEntry seg = _segments[indices[k]];
-                            float distToCenterline = DistancePointToSegment2D(p, seg.A, seg.B);
-                            float clearance = distToCenterline - seg.HalfWidth;
+                            Vector2 proj = ClosestPointOnSegment2D(p, seg.A, seg.B);
+                            float distToCenterline = Vector2.Distance(p, proj);
+                            float margin = seg.IsMainAvenue ? extraMainAvenueMargin : 0f;
+                            float clearance = distToCenterline - (seg.HalfWidth + margin);
                             if (clearance < minClearance)
                             {
                                 minClearance = clearance;
+                                Vector2 away = p - proj;
+                                if (away.sqrMagnitude > 0.0004f)
+                                {
+                                    pushAwayXZ = away.normalized;
+                                }
+                                else
+                                {
+                                    Vector2 segDir = (seg.B - seg.A);
+                                    if (segDir.sqrMagnitude > 0.0001f)
+                                    {
+                                        segDir.Normalize();
+                                        pushAwayXZ = new Vector2(segDir.y, -segDir.x);
+                                    }
+                                }
                             }
                         }
                     }
@@ -122,18 +196,22 @@ namespace Quadradinho.Editor
                 return ((long)bx << 32) ^ (uint)bz;
             }
 
-            private static float DistancePointToSegment2D(Vector2 p, Vector2 a, Vector2 b)
+            private static Vector2 ClosestPointOnSegment2D(Vector2 p, Vector2 a, Vector2 b)
             {
                 Vector2 ab = b - a;
                 float lenSq = ab.sqrMagnitude;
                 if (lenSq <= 0.0001f)
                 {
-                    return Vector2.Distance(p, a);
+                    return a;
                 }
 
                 float t = Mathf.Clamp01(Vector2.Dot(p - a, ab) / lenSq);
-                Vector2 proj = a + ab * t;
-                return Vector2.Distance(p, proj);
+                return a + ab * t;
+            }
+
+            private static float DistancePointToSegment2D(Vector2 p, Vector2 a, Vector2 b)
+            {
+                return Vector2.Distance(p, ClosestPointOnSegment2D(p, a, b));
             }
         }
 
@@ -172,9 +250,17 @@ namespace Quadradinho.Editor
                 return SampleTerrainWorldY != null ? SampleTerrainWorldY(x, z) : GroundY;
             }
 
-            public void AddBox(Vector3 center, Quaternion rotation, Vector3 size, Material mat, string prefix, bool withCollider)
+            public void AddBox(
+                Vector3 center,
+                Quaternion rotation,
+                Vector3 size,
+                Material mat,
+                string prefix,
+                bool withCollider,
+                bool mapWallFacade = false,
+                float visibleBaseWorldY = 0f)
             {
-                Mesh box = CreateOrientedBoxMesh(center, rotation, size);
+                Mesh box = CreateOrientedBoxMesh(center, rotation, size, mapWallFacade, visibleBaseWorldY);
                 AddMesh(box, mat, prefix, withCollider);
             }
 
@@ -313,51 +399,74 @@ namespace Quadradinho.Editor
                 Vector3 outDir = right * sideSign;
                 Vector3 bayCenter = snap.Point + outDir * (snap.RoadHalfWidth + 2.8f);
                 if (!ctx.Coast.IsFootprintOnDryGround(bayCenter.x, bayCenter.z, 3.0f) ||
-                    ctx.SpatialIndex.ComputeNearestEdgeClearance(bayCenter.x, bayCenter.z) < 0.7f)
+                    !ctx.SpatialIndex.IsOrientedFootprintClear(
+                        bayCenter.x, bayCenter.z, rot, 3.6f, 12.2f,
+                        requiredMarginMeters: 0.45f, out _, out _))
                 {
-                    continue;
+                    // Try opposite side if intersection geometry crowds preferred side
+                    Vector3 altOutDir = -outDir;
+                    Vector3 altCenter = snap.Point + altOutDir * (snap.RoadHalfWidth + 2.8f);
+                    if (ctx.Coast.IsFootprintOnDryGround(altCenter.x, altCenter.z, 3.0f) &&
+                        ctx.SpatialIndex.IsOrientedFootprintClear(
+                            altCenter.x, altCenter.z, rot, 3.6f, 12.2f,
+                            requiredMarginMeters: 0.45f, out _, out _))
+                    {
+                        outDir = altOutDir;
+                        bayCenter = altCenter;
+                    }
+                    else
+                    {
+                        continue;
+                    }
                 }
 
                 float roadY = snap.SurfaceY;
 
-                // A. Concrete waiting platform & road-side curb anchored on road Y with grounded skirt
+                // A. Concrete waiting platform anchored with -4.0m foundation into sloped terrain
                 ctx.AddBox(
-                    new Vector3(bayCenter.x, roadY - 0.72f, bayCenter.z),
+                    new Vector3(bayCenter.x, roadY + (0.08f - 4.0f) * 0.5f, bayCenter.z),
                     rot,
-                    new Vector3(3.6f, 1.60f, 12.2f),
+                    new Vector3(3.6f, 4.08f, 12.2f),
                     ctx.Mats.Sidewalk,
                     "StopPlatform",
                     withCollider: false);
 
-                Vector3 roadEdgePt = snap.Point + outDir * (snap.RoadHalfWidth + 0.9f);
-                ctx.AddBox(
-                    new Vector3(roadEdgePt.x, roadY - 0.70f, roadEdgePt.z),
-                    rot,
-                    new Vector3(0.32f, 1.60f, 12.2f),
-                    ctx.Mats.Curb,
-                    "StopCurb",
-                    withCollider: false);
-
                 float shelfTopY = roadY + 0.08f;
-                Vector3 shelterOrigin = new Vector3(bayCenter.x, shelfTopY, bayCenter.z) + outDir * 0.45f;
+                Vector3 shelterOrigin = new Vector3(bayCenter.x, shelfTopY, bayCenter.z) + outDir * 0.35f;
 
-                // B. Blue & White Candongueiro Shelter Canopy, Pillars & Glowing Destination Strip
-                Vector3 pillarFront = shelterOrigin + fwd * 3.8f + outDir * 0.55f;
-                Vector3 pillarBack = shelterOrigin - fwd * 3.8f + outDir * 0.55f;
-                ctx.AddBox(pillarFront + bayUp * 1.75f, rot, new Vector3(0.28f, 3.5f, 0.28f), ctx.Mats.CandongueiroBlue, "StopShelter", true);
-                ctx.AddBox(pillarBack + bayUp * 1.75f, rot, new Vector3(0.28f, 3.5f, 0.28f), ctx.Mats.CandongueiroBlue, "StopShelter", true);
+                // B. Cobertura do Terminal: open metallic truss canopy + candongueiro blue/white branding
+                for (int colZ = -1; colZ <= 1; colZ += 2)
+                {
+                    for (int colX = -1; colX <= 1; colX += 2)
+                    {
+                        Vector3 postBase = shelterOrigin + fwd * (colZ * 4.1f) + outDir * (colX * 1.15f);
+                        ctx.AddBox(postBase + bayUp * 1.85f, rot, new Vector3(0.20f, 3.70f, 0.20f), ctx.Mats.PoleMetal, "TerminalTrussPost", true);
+                    }
+                }
 
-                Vector3 backPanel = shelterOrigin + outDir * 0.65f + bayUp * 1.55f;
-                ctx.AddBox(backPanel, rot, new Vector3(0.14f, 2.3f, 7.6f), ctx.Mats.BuildingConcrete, "StopBackPanel", true);
+                // Overhead steel longitudinal & cross truss beams + cantilevered roof frame
+                Vector3 roofPos = shelterOrigin - outDir * 0.10f + bayUp * 3.72f;
+                ctx.AddBox(roofPos - outDir * 1.15f - bayUp * 0.18f, rot, new Vector3(0.18f, 0.22f, 9.2f), ctx.Mats.PoleMetal, "TerminalTrussBeam", false);
+                ctx.AddBox(roofPos + outDir * 1.15f - bayUp * 0.18f, rot, new Vector3(0.18f, 0.22f, 9.2f), ctx.Mats.PoleMetal, "TerminalTrussBeam", false);
+                for (int rib = -1; rib <= 1; rib++)
+                {
+                    ctx.AddBox(roofPos + fwd * (rib * 4.1f) - bayUp * 0.12f, rot, new Vector3(3.2f, 0.16f, 0.18f), ctx.Mats.PoleMetal, "TerminalTrussCross", false);
+                }
 
-                Vector3 roofPos = shelterOrigin - outDir * 0.15f + bayUp * 3.55f;
-                ctx.AddBox(roofPos, rot, new Vector3(2.9f, 0.22f, 8.6f), ctx.Mats.BodyWhite, "StopRoof", false);
-                ctx.AddBox(roofPos - outDir * 1.42f + bayUp * 0.02f, rot, new Vector3(0.14f, 0.34f, 8.55f), ctx.Mats.CandongueiroBlue, "StopFascia", false);
-                ctx.AddBox(roofPos - outDir * 1.46f + bayUp * 0.02f, rot, new Vector3(0.06f, 0.16f, 6.4f), ctx.Mats.LampGlow, "StopSignGlow", false);
+                // Stepped arched white open canopy deck + candongueiro blue/white fascia + glowing route band
+                ctx.AddBox(roofPos + bayUp * 0.06f, rot, new Vector3(3.4f, 0.16f, 9.6f), ctx.Mats.BodyWhite, "TerminalCanopyDeck", false);
+                ctx.AddBox(roofPos + bayUp * 0.24f, rot, new Vector3(2.2f, 0.14f, 8.8f), ctx.Mats.BodyWhite, "TerminalCanopyRidge", false);
+                ctx.AddBox(roofPos - outDir * 1.66f + bayUp * 0.04f, rot, new Vector3(0.14f, 0.36f, 9.55f), ctx.Mats.CandongueiroBlue, "TerminalFasciaBlue", false);
+                ctx.AddBox(roofPos - outDir * 1.70f - bayUp * 0.12f, rot, new Vector3(0.10f, 0.14f, 9.55f), ctx.Mats.BodyWhite, "TerminalFasciaWhite", false);
+                ctx.AddBox(roofPos - outDir * 1.72f + bayUp * 0.04f, rot, new Vector3(0.06f, 0.16f, 6.8f), ctx.Mats.LampGlow, "TerminalSignGlow", false);
+
+                // Rear perforated windbreak frame & steel waiting benches
+                Vector3 backPanel = shelterOrigin + outDir * 1.15f + bayUp * 1.15f;
+                ctx.AddBox(backPanel, rot, new Vector3(0.12f, 1.55f, 7.6f), ctx.Mats.GlassBlue ?? ctx.Mats.BuildingConcrete, "TerminalGlassScreen", true);
 
                 // C. Benches & Blue/White Route Totem Sign
-                Vector3 bench1 = shelterOrigin + fwd * 1.85f + outDir * 0.05f + bayUp * 0.45f;
-                Vector3 bench2 = shelterOrigin - fwd * 1.85f + outDir * 0.05f + bayUp * 0.45f;
+                Vector3 bench1 = shelterOrigin + fwd * 1.85f + outDir * 0.45f + bayUp * 0.45f;
+                Vector3 bench2 = shelterOrigin - fwd * 1.85f + outDir * 0.45f + bayUp * 0.45f;
                 ctx.AddBox(bench1, rot, new Vector3(0.55f, 0.12f, 2.3f), ctx.Mats.PoleMetal, "StopBench", true);
                 ctx.AddBox(bench2, rot, new Vector3(0.55f, 0.12f, 2.3f), ctx.Mats.PoleMetal, "StopBench", true);
 
@@ -369,32 +478,37 @@ namespace Quadradinho.Editor
                     ctx.AddBox(totemPos + bayUp * 2.75f, rot, new Vector3(0.14f, 0.32f, 0.68f), ctx.Mats.BodyWhite, "StopTotemBand", false);
                 }
 
-                // D. Hub terminal kiosk at Mutamba & Congolenses with -3m foundation into sloped terrain
+                // D. Hub terminal ticket kiosk at Mutamba & Congolenses, strictly 9-point checked (>= 2.5m from all roads!)
                 bool isMajorHub = anchors[i].ObjectName.Contains("Mutamba") || anchors[i].ObjectName.Contains("Congolenses");
                 if (isMajorHub)
                 {
-                    Vector3 kioskPos = bayCenter + outDir * 3.8f - flatFwd * 2.2f;
-                    if (ctx.SpatialIndex.ComputeNearestEdgeClearance(kioskPos.x, kioskPos.z) > 3.6f
-                        && ctx.Coast.IsFootprintOnDryGround(kioskPos.x, kioskPos.z, 3.5f))
+                    Quaternion yawRot = Quaternion.LookRotation(flatFwd, Vector3.up);
+                    Vector3 desiredKiosk = bayCenter + outDir * 5.2f - flatFwd * 2.2f;
+                    if (TryResolveClearFootprintPosition(
+                        ctx, new Vector2(desiredKiosk.x, desiredKiosk.z), yawRot,
+                        sizeX: 4.4f, sizeZ: 6.2f, requiredMarginMeters: 2.5f, maxSearchRadius: 36f,
+                        reservedAreas: null, out Vector2 resolvedKioskXZ))
                     {
-                        float kioskY = ctx.SampleTerrainY(kioskPos.x, kioskPos.z);
-                        Quaternion yawRot = Quaternion.LookRotation(flatFwd, Vector3.up);
-                        ctx.AddBox(new Vector3(kioskPos.x, kioskY + (3.3f - 3.0f) * 0.5f, kioskPos.z), yawRot, new Vector3(3.4f, 6.3f, 5.2f), ctx.Mats.LandmarkTerracotta, "TerminalKiosk", true);
-                        ctx.AddBox(new Vector3(kioskPos.x, kioskY + 3.45f, kioskPos.z), yawRot, new Vector3(4.0f, 0.25f, 5.8f), ctx.Mats.BodyWhite, "TerminalKioskRoof", false);
-                        ctx.AddBox(new Vector3(kioskPos.x, kioskY + 2.70f, kioskPos.z) - outDir * 1.72f, yawRot, new Vector3(0.12f, 0.35f, 4.4f), ctx.Mats.CandongueiroBlue, "TerminalKioskStripe", false);
+                        float kioskY = ctx.SampleTerrainY(resolvedKioskXZ.x, resolvedKioskXZ.y);
+                        Vector3 kPos = new Vector3(resolvedKioskXZ.x, kioskY, resolvedKioskXZ.y);
+                        ctx.AddBox(kPos + Vector3.up * ((0.25f - 4.0f) * 0.5f), yawRot, new Vector3(4.2f, 4.25f, 6.0f), ctx.Mats.Sidewalk, "TerminalKioskPlinth", false);
+                        ctx.AddBox(kPos + Vector3.up * ((3.2f - 4.0f) * 0.5f), yawRot, new Vector3(3.4f, 7.2f, 5.2f), ctx.Mats.BuildingWarm, "TerminalKiosk", true, mapWallFacade: true, visibleBaseWorldY: kioskY);
+                        ctx.AddBox(kPos + Vector3.up * 3.55f, yawRot, new Vector3(4.4f, 0.24f, 6.2f), ctx.Mats.PoleMetal, "TerminalKioskRoof", false);
+                        ctx.AddBox(kPos + Vector3.up * 3.75f, yawRot, new Vector3(4.1f, 0.16f, 5.9f), ctx.Mats.BodyWhite, "TerminalKioskCap", false);
+                        ctx.AddBox(kPos + Vector3.up * 2.95f - (yawRot * Vector3.right) * 1.74f, yawRot, new Vector3(0.12f, 0.36f, 4.8f), ctx.Mats.CandongueiroBlue, "TerminalKioskStripe", false);
                     }
                 }
 
                 // Shade acacia adjacent to stop anchored on real terrain
                 Vector3 treePos = bayCenter - flatFwd * 7.2f + outDir * 1.4f;
-                if (ctx.SpatialIndex.ComputeNearestEdgeClearance(treePos.x, treePos.z) > 1.8f
+                if (ctx.SpatialIndex.IsOrientedFootprintClear(treePos.x, treePos.z, Quaternion.identity, 3.2f, 3.2f, 1.5f, out _, out _)
                     && ctx.Coast.IsFootprintOnDryGround(treePos.x, treePos.z, 2.5f))
                 {
                     float treeY = ctx.SampleTerrainY(treePos.x, treePos.z);
                     AppendAcaciaTree(ctx, new Vector3(treePos.x, treeY, treePos.z), Quaternion.LookRotation(flatFwd, Vector3.up), goldenBloom: (i % 2 == 1), scale: 1.05f);
                 }
 
-                ctx.PropCount += 6;
+                ctx.PropCount += 10;
             }
         }
 
@@ -403,31 +517,144 @@ namespace Quadradinho.Editor
             List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
             List<(Vector2 center, float radius)> reservedAreas)
         {
-            // 1. Largo 1º de Maio Roundabout Monument (Independence Plaza / Obelisk)
+            // 1. Largo 1º de Maio Roundabout Monument (Independence Plaza / Obelisk — strict 9-point check!)
             if (TryComputeNamedRoundabout(roads, "Largo 1º de Maio", out Vector3 maioCenter, out float maioRadius)
                 && maioRadius > 10f)
             {
-                maioCenter.y = ctx.SampleTerrainY(maioCenter.x, maioCenter.z);
-                reservedAreas.Add((new Vector2(maioCenter.x, maioCenter.z), maioRadius + 3f));
-                AppendPlazaMonument(ctx, maioCenter, scale: 1.0f, obeliskHeight: 26f, withPalms: true, palmRingRadius: Mathf.Min(7.5f, maioRadius * 0.48f));
-                ctx.BuildingAndLandmarkCount++;
+                float plinthW = Mathf.Clamp(11.5f, 4.5f, Mathf.Max(4.5f, maioRadius * 0.72f));
+                if (ctx.SpatialIndex.IsOrientedFootprintClear(maioCenter.x, maioCenter.z, Quaternion.identity, plinthW, plinthW, 2.5f, out _, out _))
+                {
+                    maioCenter.y = ctx.SampleTerrainY(maioCenter.x, maioCenter.z);
+                    reservedAreas.Add((new Vector2(maioCenter.x, maioCenter.z), maioRadius + 3f));
+                    AppendPlazaMonument(ctx, maioCenter, plinthW, obeliskHeight: 26f, withPalms: true, palmRingRadius: Mathf.Min(7.5f, plinthW * 0.38f));
+                    ctx.BuildingAndLandmarkCount++;
+                }
             }
 
-            // 2. Largo Lumeji Roundabout Island (Baixa Central)
+            // 2. Largo Lumeji Roundabout Island (only if inner island clears new wide roundabout roads by >= 2.5m on all 9 points)
             if (TryComputeNamedRoundabout(roads, "Largo Lumeji", out Vector3 lumejiCenter, out float lumejiRadius)
-                && lumejiRadius > 5.5f)
+                && lumejiRadius > 8.5f)
             {
-                lumejiCenter.y = ctx.SampleTerrainY(lumejiCenter.x, lumejiCenter.z);
-                reservedAreas.Add((new Vector2(lumejiCenter.x, lumejiCenter.z), lumejiRadius + 2f));
-                AppendPlazaMonument(ctx, lumejiCenter, scale: 0.45f, obeliskHeight: 9.5f, withPalms: false, palmRingRadius: 0f);
-                ctx.BuildingAndLandmarkCount++;
+                float plinthW = Mathf.Clamp(lumejiRadius * 0.55f, 3.4f, 6.2f);
+                if (ctx.SpatialIndex.IsOrientedFootprintClear(lumejiCenter.x, lumejiCenter.z, Quaternion.identity, plinthW, plinthW, 2.5f, out _, out _))
+                {
+                    lumejiCenter.y = ctx.SampleTerrainY(lumejiCenter.x, lumejiCenter.z);
+                    reservedAreas.Add((new Vector2(lumejiCenter.x, lumejiCenter.z), lumejiRadius + 2f));
+                    AppendPlazaMonument(ctx, lumejiCenter, plinthW, obeliskHeight: 9.5f, withPalms: false, palmRingRadius: 0f);
+                    ctx.BuildingAndLandmarkCount++;
+                }
             }
 
-            // 3. Civic & Historic Landmarks on verified dry, road-free blocks near Mutamba, Kinaxixe, São Paulo & Congolenses
-            TryPlaceCivicComplexNearTarget(ctx, reservedAreas, new Vector2(-42f, 38f), searchRadius: 150f, footprint: 17f, style: 0);   // Mutamba / BNA Colonial Complex
-            TryPlaceCivicComplexNearTarget(ctx, reservedAreas, new Vector2(306f, -161f), searchRadius: 150f, footprint: 17f, style: 1); // Kinaxixe Civic Tower
-            TryPlaceCivicComplexNearTarget(ctx, reservedAreas, new Vector2(787f, 161f), searchRadius: 160f, footprint: 18f, style: 2);  // Mercado de São Paulo Hall
-            TryPlaceCivicComplexNearTarget(ctx, reservedAreas, new Vector2(1459f, -744f), searchRadius: 160f, footprint: 18f, style: 2); // Congolenses Hub Pavilion
+            // 3. Recognizable Composite Landmarks of Central Luanda (-4.0m foundations & strict 9-point >= 2.5m clearance)
+            PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(-390f, 270f), sizeX: 28f, sizeZ: 28f, yawDeg: -22f, maxSearch: 140f, AppendFortalezaSaoMiguel);
+            PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(-165f, 218f), sizeX: 28f, sizeZ: 18f, yawDeg: 18f, maxSearch: 140f, AppendBancoNacionalDeAngola);
+            PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(229f, -214f), sizeX: 22f, sizeZ: 28f, yawDeg: 0f, maxSearch: 150f, AppendIgrejaSagradaFamilia);
+            PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(-211f, -191f), sizeX: 30f, sizeZ: 22f, yawDeg: 12f, maxSearch: 160f, AppendAssembleiaNacional);
+            PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(-110f, 160f), sizeX: 22f, sizeZ: 22f, yawDeg: 20f, maxSearch: 140f, AppendTorreVidroBaia);
+            PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(306f, -161f), sizeX: 22f, sizeZ: 22f, yawDeg: 0f, maxSearch: 150f, AppendTorreVidroKinaxixe);
+            PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(787f, 161f), sizeX: 22f, sizeZ: 18f, yawDeg: 0f, maxSearch: 160f, AppendMercadoSaoPauloHall);
+            PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(1459f, -744f), sizeX: 22f, sizeZ: 18f, yawDeg: 0f, maxSearch: 160f, AppendCongolensesTerminalHall);
+        }
+
+        private static bool TryResolveClearFootprintPosition(
+            SceneryBatchContext ctx,
+            Vector2 anchorXZ,
+            Quaternion rotation,
+            float sizeX,
+            float sizeZ,
+            float requiredMarginMeters,
+            float maxSearchRadius,
+            List<(Vector2 center, float radius)> reservedAreas,
+            out Vector2 resolvedXZ)
+        {
+            float halfExtent = 0.5f * Mathf.Sqrt(sizeX * sizeX + sizeZ * sizeZ);
+
+            bool IsValid(float cx, float cz, out float clearance, out Vector2 pushDir)
+            {
+                clearance = float.MinValue;
+                pushDir = Vector2.right;
+                if (!ctx.Coast.IsFootprintOnDryGround(cx, cz, halfExtent + 2.5f))
+                {
+                    return false;
+                }
+                if (reservedAreas != null && IsInsideReservedArea(cx, cz, halfExtent + 2.5f, reservedAreas))
+                {
+                    return false;
+                }
+                return ctx.SpatialIndex.IsOrientedFootprintClear(
+                    cx, cz, rotation, sizeX, sizeZ, requiredMarginMeters, out clearance, out pushDir);
+            }
+
+            // 1. Check exact anchor
+            if (IsValid(anchorXZ.x, anchorXZ.y, out _, out Vector2 initialPush))
+            {
+                resolvedXZ = anchorXZ;
+                return true;
+            }
+
+            // 2. Perpendicular auto-nudge away from violating road along both +pushDir and -pushDir
+            for (int sign = 1; sign >= -1; sign -= 2)
+            {
+                Vector2 probe = anchorXZ;
+                Vector2 dir = initialPush * sign;
+                for (int step = 0; step < 20; step++)
+                {
+                    probe += dir * 2.5f;
+                    if (IsValid(probe.x, probe.y, out _, out Vector2 nextPush))
+                    {
+                        resolvedXZ = probe;
+                        return true;
+                    }
+                    if (nextPush.sqrMagnitude > 0.001f)
+                    {
+                        dir = (dir * 0.4f + nextPush * 0.6f).normalized;
+                    }
+                }
+            }
+
+            // 3. Concentric nearby urban block search as deterministic fallback
+            for (float r = 8f; r <= maxSearchRadius; r += 8f)
+            {
+                for (int step = 0; step < 20; step++)
+                {
+                    float ang = step * (Mathf.PI * 2f / 20f);
+                    float cx = anchorXZ.x + Mathf.Cos(ang) * r;
+                    float cz = anchorXZ.y + Mathf.Sin(ang) * r;
+                    if (IsValid(cx, cz, out _, out _))
+                    {
+                        resolvedXZ = new Vector2(cx, cz);
+                        return true;
+                    }
+                }
+            }
+
+            resolvedXZ = anchorXZ;
+            return false;
+        }
+
+        private static void PlaceLandmarkSafe(
+            SceneryBatchContext ctx,
+            List<(Vector2 center, float radius)> reservedAreas,
+            Vector2 targetXZ,
+            float sizeX,
+            float sizeZ,
+            float yawDeg,
+            float maxSearch,
+            Action<SceneryBatchContext, Vector3, Quaternion> builder)
+        {
+            Quaternion rot = Quaternion.Euler(0f, yawDeg, 0f);
+            if (!TryResolveClearFootprintPosition(
+                ctx, targetXZ, rot, sizeX, sizeZ, requiredMarginMeters: 2.5f,
+                maxSearchRadius: maxSearch, reservedAreas: reservedAreas, out Vector2 resolvedXZ))
+            {
+                return;
+            }
+
+            float halfExtent = 0.5f * Mathf.Sqrt(sizeX * sizeX + sizeZ * sizeZ);
+            reservedAreas.Add((resolvedXZ, halfExtent + 6f));
+            Vector3 c = new Vector3(resolvedXZ.x, ctx.SampleTerrainY(resolvedXZ.x, resolvedXZ.y), resolvedXZ.y);
+            builder(ctx, c, rot);
+            ctx.BuildingAndLandmarkCount++;
         }
 
         private static bool TryComputeNamedRoundabout(
@@ -469,17 +696,17 @@ namespace Quadradinho.Editor
         private static void AppendPlazaMonument(
             SceneryBatchContext ctx,
             Vector3 center,
-            float scale,
+            float basePlinth,
             float obeliskHeight,
             bool withPalms,
             float palmRingRadius)
         {
             float baseY = center.y;
-            float basePlinth = Mathf.Clamp(11.5f * scale, 4.5f, 12.5f);
-            ctx.AddBox(new Vector3(center.x, baseY + (0.7f - 3.0f) * 0.5f, center.z), Quaternion.identity, new Vector3(basePlinth, 3.7f, basePlinth), ctx.Mats.Sidewalk, "PlazaPlinth", true);
+            float scale = basePlinth / 11.5f;
+            ctx.AddBox(new Vector3(center.x, baseY + (0.7f - 4.0f) * 0.5f, center.z), Quaternion.identity, new Vector3(basePlinth, 4.7f, basePlinth), ctx.Mats.Sidewalk, "PlazaPlinth", true);
             ctx.AddBox(new Vector3(center.x, baseY + 0.9f, center.z), Quaternion.Euler(0f, 45f, 0f), new Vector3(basePlinth * 0.78f, 0.5f, basePlinth * 0.78f), ctx.Mats.FoliageGreen, "PlazaLawn", false);
 
-            float pedW = Mathf.Max(2.2f, 4.6f * scale);
+            float pedW = Mathf.Max(2.0f, 4.6f * scale);
             ctx.AddBox(new Vector3(center.x, baseY + 2.2f, center.z), Quaternion.identity, new Vector3(pedW, 2.2f, pedW), ctx.Mats.LandmarkTerracotta, "PlazaPedestal", true);
             ctx.AddBox(new Vector3(center.x, baseY + 3.2f + obeliskHeight * 0.5f, center.z), Quaternion.Euler(0f, 45f, 0f), new Vector3(pedW * 0.45f, obeliskHeight, pedW * 0.45f), ctx.Mats.BodyWhite, "PlazaObelisk", true);
             ctx.AddBox(new Vector3(center.x, baseY + 3.4f + obeliskHeight, center.z), Quaternion.Euler(0f, 45f, 0f), new Vector3(pedW * 0.28f, 1.8f, pedW * 0.28f), ctx.Mats.FoliageGold, "PlazaCrown", false);
@@ -495,78 +722,148 @@ namespace Quadradinho.Editor
             }
         }
 
-        private static void TryPlaceCivicComplexNearTarget(
-            SceneryBatchContext ctx,
-            List<(Vector2 center, float radius)> reservedAreas,
-            Vector2 targetXZ,
-            float searchRadius,
-            float footprint,
-            int style)
+        private static void AppendFortalezaSaoMiguel(SceneryBatchContext ctx, Vector3 c, Quaternion rot)
         {
-            float halfFootprint = footprint * 0.5f;
-            float minClearance = halfFootprint * 1.45f + 1.5f;
-            Vector2 bestPos = Vector2.zero;
-            float bestScore = float.MaxValue;
+            // Fortaleza de São Miguel: muralha poligonal ocre + 4 guaritas + pátio interno + mastro (-4.0m foundation)
+            ctx.AddBox(c + Vector3.up * ((0.8f - 4.0f) * 0.5f), rot, new Vector3(26f, 4.8f, 26f), ctx.Mats.Sidewalk, "FortalezaTerrace", true);
+            ctx.AddBox(c + Vector3.up * ((5.6f - 4.0f) * 0.5f), rot, new Vector3(21f, 9.6f, 21f), ctx.Mats.BuildingWarm, "FortalezaWallCore", true);
+            ctx.AddBox(c + Vector3.up * ((6.2f - 4.0f) * 0.5f), rot * Quaternion.Euler(0f, 36f, 0f), new Vector3(22f, 10.2f, 14f), ctx.Mats.BuildingWarm, "FortalezaStarBastion", true);
+            ctx.AddBox(c + Vector3.up * 6.0f, rot, new Vector3(21.6f, 0.7f, 21.6f), ctx.Mats.BodyWhite, "FortalezaParapetRim", false);
 
-            for (float r = 20f; r <= searchRadius; r += 12f)
+            // Inner keep & barracks
+            ctx.AddBox(c + Vector3.up * 6.8f, rot, new Vector3(11f, 3.6f, 8f), ctx.Mats.BodyWhite, "FortalezaMuseumWing", true);
+            ctx.AddBox(c + Vector3.up * 8.9f, rot, new Vector3(11.6f, 0.9f, 8.6f), ctx.Mats.LandmarkTerracotta, "FortalezaWingRoof", false);
+
+            // 4 corner sentry turrets (guaritas)
+            for (int sx = -1; sx <= 1; sx += 2)
             {
-                for (int step = 0; step < 16; step++)
+                for (int sz = -1; sz <= 1; sz += 2)
                 {
-                    float ang = step * (Mathf.PI * 2f / 16f);
-                    float cx = targetXZ.x + Mathf.Cos(ang) * r;
-                    float cz = targetXZ.y + Mathf.Sin(ang) * r;
-
-                    if (!ctx.Coast.IsFootprintOnDryGround(cx, cz, halfFootprint + 3f)) continue;
-                    if (IsInsideReservedArea(cx, cz, halfFootprint + 4f, reservedAreas)) continue;
-
-                    float clearance = ctx.SpatialIndex.ComputeNearestEdgeClearance(cx, cz);
-                    if (clearance < minClearance || clearance > 48f) continue;
-
-                    if (r < bestScore)
-                    {
-                        bestScore = r;
-                        bestPos = new Vector2(cx, cz);
-                    }
+                    Vector3 offset = rot * new Vector3(sx * 10.4f, 0f, sz * 10.4f);
+                    ctx.AddBox(c + offset + Vector3.up * ((7.6f - 4.0f) * 0.5f), rot, new Vector3(3.4f, 11.6f, 3.4f), ctx.Mats.BodyWhite, "FortalezaGuarita", true);
+                    ctx.AddBox(c + offset + Vector3.up * 8.4f, rot, new Vector3(3.8f, 1.5f, 3.8f), ctx.Mats.LandmarkTerracotta, "FortalezaGuaritaCap", false);
                 }
-                if (bestScore < float.MaxValue) break;
             }
 
-            if (bestScore >= float.MaxValue) return;
+            // Flag mast & crimson banner
+            Vector3 mastPos = c + rot * new Vector3(0f, 0f, -6f);
+            ctx.AddBox(mastPos + Vector3.up * 13.5f, rot, new Vector3(0.28f, 12f, 0.28f), ctx.Mats.PoleMetal, "FortalezaMast", false);
+            ctx.AddBox(mastPos + rot * new Vector3(1.6f, 18.2f, 0f), rot, new Vector3(3.0f, 1.6f, 0.14f), ctx.Mats.LandmarkTerracotta, "FortalezaFlag", false);
+        }
 
-            reservedAreas.Add((bestPos, halfFootprint + 8f));
-            Vector3 c = new Vector3(bestPos.x, ctx.SampleTerrainY(bestPos.x, bestPos.y), bestPos.y);
+        private static void AppendBancoNacionalDeAngola(SceneryBatchContext ctx, Vector3 c, Quaternion rot)
+        {
+            // BNA na Marginal: pódio travertino + corpo horizontal salmão/terracota + colunata branca + telhado escuro + cúpula (-4.0m)
+            ctx.AddBox(c + Vector3.up * ((0.6f - 4.0f) * 0.5f), rot, new Vector3(27f, 4.6f, 17f), ctx.Mats.Sidewalk, "BnaPodium", true);
+            ctx.AddBox(c + Vector3.up * ((10.5f - 4.0f) * 0.5f), rot, new Vector3(24.5f, 14.5f, 12.5f), ctx.Mats.LandmarkTerracotta, "BnaPalaceBody", true);
+            ctx.AddBox(c + Vector3.up * 5.2f, rot, new Vector3(18.5f, 1.4f, 13.0f), ctx.Mats.BodyWhite, "BnaEntablature", false);
 
-            if (style == 0)
+            // Classical front & back colonnade pillars
+            for (int p = -3; p <= 3; p++)
             {
-                // Colonial Institutional Complex (-3.0m foundation into Luanda hills)
-                ctx.AddBox(c + Vector3.up * ((0.3f - 3.0f) * 0.5f), Quaternion.identity, new Vector3(footprint + 3f, 3.3f, footprint + 3f), ctx.Mats.Sidewalk, "CivicPlaza", false);
-                ctx.AddBox(c + Vector3.up * ((13f - 3.0f) * 0.5f), Quaternion.identity, new Vector3(footprint, 16f, footprint * 0.72f), ctx.Mats.LandmarkTerracotta, "ColonialBody", true);
-                ctx.AddBox(c + Vector3.up * 2.1f, Quaternion.identity, new Vector3(footprint + 0.8f, 4.2f, footprint * 0.78f), ctx.Mats.BodyWhite, "ColonialPortico", false);
-                ctx.AddBox(c + Vector3.up * 7.8f, Quaternion.identity, new Vector3(footprint + 0.15f, 1.4f, footprint * 0.74f), ctx.Mats.PoleMetal, "ColonialWindows", false);
-                ctx.AddBox(c + Vector3.up * 13.4f, Quaternion.identity, new Vector3(footprint + 1.2f, 0.9f, footprint * 0.78f), ctx.Mats.BodyWhite, "ColonialCornice", false);
-                ctx.AddBox(c + Vector3.up * 17.5f, Quaternion.identity, new Vector3(5.6f, 8.2f, 5.6f), ctx.Mats.LandmarkTerracotta, "ColonialTower", true);
-                ctx.AddBox(c + Vector3.up * 22.1f, Quaternion.identity, new Vector3(3.4f, 1.4f, 3.4f), ctx.Mats.BodyWhite, "ColonialCupola", false);
+                Vector3 colPos = c + rot * new Vector3(p * 2.8f, 5.2f, 6.9f);
+                ctx.AddBox(colPos, rot, new Vector3(0.75f, 9.2f, 0.75f), ctx.Mats.BodyWhite, "BnaColonnade", true);
             }
-            else if (style == 1)
+            // Central entrance portico & triangular pediment step
+            ctx.AddBox(c + rot * new Vector3(0f, 9.9f, 7.0f), rot, new Vector3(8.8f, 1.0f, 1.8f), ctx.Mats.BodyWhite, "BnaPorticoBeam", false);
+            ctx.AddBox(c + rot * new Vector3(0f, 10.9f, 7.0f), rot, new Vector3(5.6f, 1.1f, 1.6f), ctx.Mats.BodyWhite, "BnaPediment", false);
+
+            // Dark slate hipped roof + white central cupola
+            ctx.AddBox(c + Vector3.up * 11.4f, rot, new Vector3(25.4f, 1.8f, 13.4f), ctx.Mats.DarkTrim, "BnaDarkRoof", false);
+            ctx.AddBox(c + Vector3.up * 12.8f, rot, new Vector3(19.0f, 1.2f, 8.6f), ctx.Mats.DarkTrim, "BnaRoofRidge", false);
+            ctx.AddBox(c + Vector3.up * 14.8f, rot, new Vector3(4.8f, 3.2f, 4.8f), ctx.Mats.BodyWhite, "BnaCupola", false);
+            ctx.AddBox(c + Vector3.up * 17.0f, rot, new Vector3(2.4f, 1.4f, 2.4f), ctx.Mats.DarkTrim, "BnaCupolaLantern", false);
+        }
+
+        private static void AppendIgrejaSagradaFamilia(SceneryBatchContext ctx, Vector3 c, Quaternion rot)
+        {
+            // Igreja da Sagrada Família: pódio amplo + nave com arco/telhado triangular branco + torre sineira (-4.0m)
+            ctx.AddBox(c + Vector3.up * ((0.5f - 4.0f) * 0.5f), rot, new Vector3(21f, 4.5f, 26f), ctx.Mats.Sidewalk, "IgrejaPlinth", true);
+            ctx.AddBox(c + rot * new Vector3(-2.0f, (8.0f - 4.0f) * 0.5f, 0f), rot, new Vector3(13f, 12.0f, 20f), ctx.Mats.BodyWhite, "IgrejaNave", true);
+
+            // Iconic stepped A-frame triangular arch silhouette
+            ctx.AddBox(c + rot * new Vector3(-2.0f, 9.8f, 0f), rot, new Vector3(9.5f, 3.8f, 20.6f), ctx.Mats.BodyWhite, "IgrejaArchTier1", false);
+            ctx.AddBox(c + rot * new Vector3(-2.0f, 13.2f, 0f), rot, new Vector3(5.6f, 3.4f, 20.8f), ctx.Mats.LandmarkTerracotta, "IgrejaArchTier2", false);
+            ctx.AddBox(c + rot * new Vector3(-2.0f, 16.0f, 0f), rot, new Vector3(2.2f, 2.4f, 21.0f), ctx.Mats.BodyWhite, "IgrejaArchCrest", false);
+            ctx.AddBox(c + rot * new Vector3(-2.0f, 5.4f, 10.2f), rot, new Vector3(5.2f, 8.6f, 0.6f), ctx.Mats.GlassBlue ?? ctx.Mats.CandongueiroBlue, "IgrejaPortalGlass", false);
+
+            // Detached tall bell tower (torre sineira) + belfry + cross
+            Vector3 towerPos = c + rot * new Vector3(7.4f, 0f, 6.2f);
+            ctx.AddBox(towerPos + Vector3.up * ((22.0f - 4.0f) * 0.5f), rot, new Vector3(3.8f, 26.0f, 3.8f), ctx.Mats.BodyWhite, "IgrejaBellTower", true);
+            ctx.AddBox(towerPos + Vector3.up * 19.8f, rot, new Vector3(4.1f, 2.8f, 4.1f), ctx.Mats.PoleMetal, "IgrejaBelfryLouvers", false);
+            ctx.AddBox(towerPos + Vector3.up * 24.4f, rot, new Vector3(0.45f, 4.6f, 0.45f), ctx.Mats.FoliageGold, "IgrejaCrossVert", false);
+            ctx.AddBox(towerPos + Vector3.up * 25.4f, rot, new Vector3(2.4f, 0.45f, 0.45f), ctx.Mats.FoliageGold, "IgrejaCrossArm", false);
+        }
+
+        private static void AppendAssembleiaNacional(SceneryBatchContext ctx, Vector3 c, Quaternion rot)
+        {
+            // Assembleia Nacional na Cidade Alta: pódio amplo + alas neoclássicas bege + tambor e cúpula central (-4.0m)
+            ctx.AddBox(c + Vector3.up * ((0.8f - 4.0f) * 0.5f), rot, new Vector3(29f, 4.8f, 21f), ctx.Mats.Sidewalk, "AssembleiaPodium", true);
+            ctx.AddBox(c + Vector3.up * ((8.5f - 4.0f) * 0.5f), rot, new Vector3(25.5f, 12.5f, 15.5f), ctx.Mats.BuildingWarm, "AssembleiaBody", true, mapWallFacade: true, visibleBaseWorldY: c.y);
+            ctx.AddBox(c + Vector3.up * 9.0f, rot, new Vector3(26.4f, 0.9f, 16.4f), ctx.Mats.BodyWhite, "AssembleiaCornice", false);
+
+            // Neoclassical colonnade piers along front facade
+            for (int p = -4; p <= 4; p++)
             {
-                // Kinaxixe Modernist Civic High-Rise (-3.0m foundation)
-                ctx.AddBox(c + Vector3.up * ((0.3f - 3.0f) * 0.5f), Quaternion.identity, new Vector3(footprint + 2.5f, 3.3f, footprint + 2.5f), ctx.Mats.Sidewalk, "CivicPlaza", false);
-                ctx.AddBox(c + Vector3.up * ((7f - 3.0f) * 0.5f), Quaternion.identity, new Vector3(footprint, 10f, footprint), ctx.Mats.BuildingConcrete, "ModernPodium", true);
-                ctx.AddBox(c + Vector3.up * 17f, Quaternion.identity, new Vector3(footprint * 0.65f, 20f, footprint * 0.65f), ctx.Mats.BuildingWarm, "ModernShaft", true);
-                ctx.AddBox(c + Vector3.up * 17f, Quaternion.identity, new Vector3(footprint * 0.68f, 1.4f, footprint * 0.68f), ctx.Mats.PoleMetal, "ModernGlassBand", false);
-                ctx.AddBox(c + Vector3.up * 27.6f, Quaternion.identity, new Vector3(footprint * 0.45f, 1.6f, footprint * 0.45f), ctx.Mats.CandongueiroBlue, "ModernCrown", false);
-            }
-            else
-            {
-                // Municipal Market Hall (-3.0m foundation)
-                ctx.AddBox(c + Vector3.up * ((0.3f - 3.0f) * 0.5f), Quaternion.identity, new Vector3(footprint + 2.5f, 3.3f, footprint + 2.5f), ctx.Mats.Sidewalk, "MarketApron", false);
-                ctx.AddBox(c + Vector3.up * ((6.8f - 3.0f) * 0.5f), Quaternion.identity, new Vector3(footprint, 9.8f, footprint * 0.8f), ctx.Mats.LandmarkTerracotta, "MarketHall", true);
-                ctx.AddBox(c + Vector3.up * 2.2f, Quaternion.identity, new Vector3(footprint + 0.5f, 1.0f, footprint * 0.84f), ctx.Mats.BodyWhite, "MarketFrieze", false);
-                ctx.AddBox(c + Vector3.up * 7.25f, Quaternion.identity, new Vector3(footprint + 1.4f, 1.1f, footprint * 0.88f), ctx.Mats.CandongueiroBlue, "MarketRoof", false);
-                ctx.AddBox(c + Vector3.up * 8.4f, Quaternion.identity, new Vector3(footprint * 0.72f, 1.2f, footprint * 0.42f), ctx.Mats.BodyWhite, "MarketClerestory", false);
+                Vector3 pier = c + rot * new Vector3(p * 2.6f, 4.6f, 8.1f);
+                ctx.AddBox(pier, rot, new Vector3(0.7f, 8.2f, 0.9f), ctx.Mats.BodyWhite, "AssembleiaPier", false);
             }
 
-            ctx.BuildingAndLandmarkCount++;
+            // Central stepped rotunda drum & dome
+            ctx.AddBox(c + Vector3.up * 11.4f, rot, new Vector3(11.5f, 4.2f, 11.5f), ctx.Mats.BodyWhite, "AssembleiaDrum", true);
+            ctx.AddBox(c + Vector3.up * 11.6f, rot, new Vector3(11.8f, 1.5f, 11.8f), ctx.Mats.GlassBlue ?? ctx.Mats.PoleMetal, "AssembleiaDrumWindows", false);
+            ctx.AddBox(c + Vector3.up * 14.8f, rot, new Vector3(9.4f, 2.8f, 9.4f), ctx.Mats.BodyWhite, "AssembleiaDomeLower", false);
+            ctx.AddBox(c + Vector3.up * 17.0f, rot, new Vector3(6.2f, 2.0f, 6.2f), ctx.Mats.BodyWhite, "AssembleiaDomeUpper", false);
+            ctx.AddBox(c + Vector3.up * 19.1f, rot, new Vector3(2.2f, 2.4f, 2.2f), ctx.Mats.FoliageGold, "AssembleiaLantern", false);
+        }
+
+        private static void AppendTorreVidroBaia(SceneryBatchContext ctx, Vector3 c, Quaternion rot)
+        {
+            AppendGlassTowerPair(ctx, c, rot, primaryHeight: 34f, secondaryHeight: 24f, prefix: "BaiaTower");
+        }
+
+        private static void AppendTorreVidroKinaxixe(SceneryBatchContext ctx, Vector3 c, Quaternion rot)
+        {
+            AppendGlassTowerPair(ctx, c, rot, primaryHeight: 29f, secondaryHeight: 20f, prefix: "KinaxixeTower");
+        }
+
+        private static void AppendGlassTowerPair(SceneryBatchContext ctx, Vector3 c, Quaternion rot, float primaryHeight, float secondaryHeight, string prefix)
+        {
+            // Torres de Vidro da Baía / Kinaxixe: pódio de betão + torres envidraçadas azuladas + frisos metálicos (-4.0m)
+            ctx.AddBox(c + Vector3.up * ((0.5f - 4.0f) * 0.5f), rot, new Vector3(21f, 4.5f, 21f), ctx.Mats.Sidewalk, $"{prefix}Plaza", true);
+            ctx.AddBox(c + Vector3.up * ((6.5f - 4.0f) * 0.5f), rot, new Vector3(18f, 10.5f, 18f), ctx.Mats.BuildingConcrete, $"{prefix}Podium", true, mapWallFacade: true, visibleBaseWorldY: c.y);
+
+            Vector3 mainOffset = rot * new Vector3(-3.0f, 0f, 0f);
+            Material glass = ctx.Mats.GlassBlue ?? ctx.Mats.CandongueiroBlue;
+            ctx.AddBox(c + mainOffset + Vector3.up * ((primaryHeight - 4.0f) * 0.5f), rot, new Vector3(10.5f, primaryHeight + 4.0f, 10.5f), glass, $"{prefix}MainGlass", true);
+            for (float h = 11f; h < primaryHeight - 2f; h += 5.5f)
+            {
+                ctx.AddBox(c + mainOffset + Vector3.up * h, rot, new Vector3(10.9f, 0.55f, 10.9f), ctx.Mats.PoleMetal, $"{prefix}Spandrel", false);
+            }
+            ctx.AddBox(c + mainOffset + Vector3.up * (primaryHeight + 1.1f), rot, new Vector3(8.2f, 2.2f, 8.2f), ctx.Mats.PoleMetal, $"{prefix}Crown", false);
+
+            Vector3 wingOffset = rot * new Vector3(4.8f, 0f, -2.5f);
+            ctx.AddBox(c + wingOffset + Vector3.up * ((secondaryHeight - 4.0f) * 0.5f), rot, new Vector3(8.4f, secondaryHeight + 4.0f, 8.4f), glass, $"{prefix}WingGlass", true);
+            ctx.AddBox(c + wingOffset + Vector3.up * (secondaryHeight + 0.8f), rot, new Vector3(8.8f, 0.8f, 8.8f), ctx.Mats.PoleMetal, $"{prefix}WingCrown", false);
+        }
+
+        private static void AppendMercadoSaoPauloHall(SceneryBatchContext ctx, Vector3 c, Quaternion rot)
+        {
+            // Mercado de São Paulo: corpo comercial + estrutura metálica coberta azul/branca (-4.0m)
+            ctx.AddBox(c + Vector3.up * ((0.5f - 4.0f) * 0.5f), rot, new Vector3(21f, 4.5f, 17f), ctx.Mats.Sidewalk, "MercadoApron", true);
+            ctx.AddBox(c + Vector3.up * ((7.0f - 4.0f) * 0.5f), rot, new Vector3(18f, 11.0f, 14f), ctx.Mats.BuildingWarm, "MercadoHall", true, mapWallFacade: true, visibleBaseWorldY: c.y);
+            ctx.AddBox(c + Vector3.up * 7.4f, rot, new Vector3(19.6f, 0.9f, 15.6f), ctx.Mats.CandongueiroBlue, "MercadoRoof", false);
+            ctx.AddBox(c + Vector3.up * 8.6f, rot, new Vector3(13.5f, 1.4f, 7.6f), ctx.Mats.BodyWhite, "MercadoClerestory", false);
+        }
+
+        private static void AppendCongolensesTerminalHall(SceneryBatchContext ctx, Vector3 c, Quaternion rot)
+        {
+            // Terminal / Mercado dos Congolenses: cobertura metálica aberta + hall comercial (-4.0m)
+            ctx.AddBox(c + Vector3.up * ((0.5f - 4.0f) * 0.5f), rot, new Vector3(21f, 4.5f, 17f), ctx.Mats.Sidewalk, "CongolensesApron", true);
+            ctx.AddBox(c + Vector3.up * ((6.5f - 4.0f) * 0.5f), rot, new Vector3(17f, 10.5f, 13f), ctx.Mats.BuildingConcrete, "CongolensesHall", true, mapWallFacade: true, visibleBaseWorldY: c.y);
+            ctx.AddBox(c + Vector3.up * 7.0f, rot, new Vector3(19.2f, 0.6f, 15.2f), ctx.Mats.PoleMetal, "CongolensesTruss", false);
+            ctx.AddBox(c + Vector3.up * 7.6f, rot, new Vector3(19.6f, 0.7f, 15.6f), ctx.Mats.CandongueiroBlue, "CongolensesCanopy", false);
+            ctx.AddBox(c + Vector3.up * 8.4f, rot, new Vector3(14f, 0.9f, 10f), ctx.Mats.BodyWhite, "CongolensesRidge", false);
         }
 
         private static void BuildStreetscapeFurnishingsAndMarginal(
@@ -729,7 +1026,8 @@ namespace Quadradinho.Editor
             for (int r = 0; r < roads.Count; r++)
             {
                 var road = roads[r];
-                float clearRadius = road.WidthMeters * 0.5f + 7.5f;
+                float mainAvenueMargin = road.Hierarchy == LuandaGeoJsonRoadImporter.RoadHierarchyGroup.TrunkPrimary ? 2.5f : 0f;
+                float clearRadius = road.WidthMeters * 0.5f + 7.5f + mainAvenueMargin;
                 float corridorOuterRadius = road.Hierarchy == LuandaGeoJsonRoadImporter.RoadHierarchyGroup.TrunkPrimary ? 48f : 32f;
 
                 Vector3[] pts = road.Points;
@@ -760,14 +1058,21 @@ namespace Quadradinho.Editor
 
                     float cx = minX + (gx + 0.5f) * cellSize;
                     float cz = minZ + (gz + 0.5f) * cellSize;
-                    if (!ctx.Coast.IsFootprintOnDryGround(cx, cz, halfExtent: 8f)) continue;
-                    if (IsInsideReservedArea(cx, cz, 8.5f, reservedAreas)) continue;
-                    if (ctx.SpatialIndex.ComputeNearestEdgeClearance(cx, cz) < 8.5f) continue;
+                    float widthX = 7.5f + (hash % 5);
+                    float widthZ = 7.5f + ((hash / 7) % 5);
+                    float halfExtent = 0.5f * Mathf.Sqrt(widthX * widthX + widthZ * widthZ);
+
+                    if (!ctx.Coast.IsFootprintOnDryGround(cx, cz, halfExtent: Mathf.Max(8f, halfExtent))) continue;
+                    if (IsInsideReservedArea(cx, cz, halfExtent + 2.0f, reservedAreas)) continue;
+                    if (!ctx.SpatialIndex.IsOrientedFootprintClear(
+                        cx, cz, Quaternion.identity, widthX, widthZ,
+                        requiredMarginMeters: 2.5f, out _, out _, extraMainAvenueMargin: 1.0f))
+                    {
+                        continue;
+                    }
 
                     float distFromMutamba = Mathf.Sqrt(cx * cx + cz * cz);
                     bool isDowntownTower = distFromMutamba < 260f && (hash % 5 == 0);
-                    float widthX = 7.5f + (hash % 5);
-                    float widthZ = 7.5f + ((hash / 7) % 5);
                     float height = isDowntownTower
                         ? 18f + (hash % 18)
                         : 5.5f + (hash % 10);
@@ -785,7 +1090,9 @@ namespace Quadradinho.Editor
                         new Vector3(widthX, height + foundationDepth, widthZ),
                         mat,
                         prefix,
-                        true);
+                        withCollider: true,
+                        mapWallFacade: true,
+                        visibleBaseWorldY: baseY);
 
                     if (isDowntownTower)
                     {
@@ -819,11 +1126,58 @@ namespace Quadradinho.Editor
             return false;
         }
 
-        private static Mesh CreateOrientedBoxMesh(Vector3 center, Quaternion rotation, Vector3 size)
+        private static Mesh CreateOrientedBoxMesh(
+            Vector3 center,
+            Quaternion rotation,
+            Vector3 size,
+            bool mapWallFacade = false,
+            float visibleBaseWorldY = 0f)
         {
             Mesh mesh = LuandaGeoJsonRoadImporter.CreateTranslatedBoxMesh(Vector3.zero, size);
             Vector3[] verts = mesh.vertices;
             Vector3[] norms = mesh.normals;
+            Vector2[] uvs = mesh.uv;
+
+            if (mapWallFacade && uvs.Length == 24)
+            {
+                float uTilesX = Mathf.Max(0.25f, Mathf.Round(size.x / 3.0f) * 0.25f);
+                float uTilesZ = Mathf.Max(0.25f, Mathf.Round(size.z / 3.0f) * 0.25f);
+                float worldBotY = center.y - size.y * 0.5f;
+                float worldTopY = center.y + size.y * 0.5f;
+                float vBot = Mathf.Max(0f, (worldBotY - visibleBaseWorldY) / 14.0f);
+                float vTop = Mathf.Max(vBot + 0.25f, (worldTopY - visibleBaseWorldY) / 14.0f);
+
+                // +Y and -Y faces: clean concrete flat roof slab band [0.93..0.98]
+                for (int i = 0; i < 8; i++)
+                {
+                    float rx = i % 4 == 0 || i % 4 == 3 ? 0.1f : 0.9f;
+                    float ry = i % 4 < 2 ? 0.93f : 0.98f;
+                    uvs[i] = new Vector2(rx, ry);
+                }
+
+                // +Z and -Z wall faces (indices 8..15)
+                for (int f = 2; f <= 3; f++)
+                {
+                    int b = f * 4;
+                    uvs[b]     = new Vector2(0f, vBot);
+                    uvs[b + 1] = new Vector2(uTilesX, vBot);
+                    uvs[b + 2] = new Vector2(uTilesX, vTop);
+                    uvs[b + 3] = new Vector2(0f, vTop);
+                }
+
+                // +X and -X wall faces (indices 16..23)
+                for (int f = 4; f <= 5; f++)
+                {
+                    int b = f * 4;
+                    uvs[b]     = new Vector2(0f, vBot);
+                    uvs[b + 1] = new Vector2(uTilesZ, vBot);
+                    uvs[b + 2] = new Vector2(uTilesZ, vTop);
+                    uvs[b + 3] = new Vector2(0f, vTop);
+                }
+
+                mesh.uv = uvs;
+            }
+
             for (int i = 0; i < verts.Length; i++)
             {
                 verts[i] = center + (rotation * verts[i]);

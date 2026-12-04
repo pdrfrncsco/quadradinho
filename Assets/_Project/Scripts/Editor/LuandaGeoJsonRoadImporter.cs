@@ -49,12 +49,14 @@ namespace Quadradinho.Editor
         internal const float BayWaterElevationY = -0.25f;
         private const float CurbElevationY = -0.02f;
         private const float CurbWidthMeters = 0.45f;
+        private const float SmoothReliefDefaultVerticalScale = 0.20f;
 
         private string _geoJsonPath = DefaultGeoJsonPath;
         private float _worldScale = 0.40f;
-        private float _verticalScale = 0.40f * 0.65f;
+        private float _verticalScale = SmoothReliefDefaultVerticalScale;
         private float _maxRoadGrade = LuandaRoadReliefSolverAndStructures.DefaultMaxRoadGrade;
         private MapReliefMode _reliefMode = MapReliefMode.SmoothRelief;
+        private bool _generateCurbs = false;
         private double _originLat = DefaultOriginLat;
         private double _originLon = DefaultOriginLon;
         private LuandaElevationFetcher.ElevationGridData _lastElevationGrid;
@@ -62,8 +64,8 @@ namespace Quadradinho.Editor
 
         public enum MapReliefMode
         {
-            FlatBase = 0,              // Degrau 1: plano base limpo (default agora)
-            SmoothRelief = 1,          // Degrau 2: relevo suave <= 7% + Flat Junction Pads
+            FlatBase = 0,              // Degrau 1: plano base limpo (default anterior)
+            SmoothRelief = 1,          // Degrau 2: terreno pré-suavizado (<= 5%) + draping directo
             ReliefWithStructures = 2   // Degrau 3: relevo + viadutos estritamente validados
         }
 
@@ -212,6 +214,7 @@ namespace Quadradinho.Editor
             public Material FoliageGreen;
             public Material FoliageGold;
             public Material LandmarkTerracotta;
+            public Material GlassBlue;
             public Material CandongueiroBlue;
             public Material BodyWhite;
             public Material RivalSilver;
@@ -258,7 +261,7 @@ namespace Quadradinho.Editor
             EditorGUILayout.HelpBox(
                 "Gera a cena separada Assets/_Project/Scenes/03_Luanda_RealMap.unity sem alterar 02_Luanda_VerticalSlice.unity.\n" +
                 "• FlatBase (Degrau 1): rede viária 100% lisa a Y=0.00m sobre terreno plano Y=-0.10m + Baía.\n" +
-                "• SmoothRelief (Degrau 2): relevo DEM suavizado (<= 7%), fusão espacial 3x3 e Flat Junction Pads.\n" +
+                "• SmoothRelief (Degrau 2): terreno pré-suavizado (<= 5%) sem carve + assentamento directo (+0.18m).\n" +
                 "• ReliefWithStructures (Degrau 3): relevo + viadutos e túneis estritamente validados.",
                 MessageType.Info);
 
@@ -267,17 +270,25 @@ namespace Quadradinho.Editor
 
             EditorGUI.BeginChangeCheck();
             _worldScale = EditorGUILayout.Slider("World Scale (ETS 2)", _worldScale, 0.15f, 1.00f);
-            if (EditorGUI.EndChangeCheck())
+            bool worldScaleChanged = EditorGUI.EndChangeCheck();
+
+            EditorGUI.BeginChangeCheck();
+            _reliefMode = (MapReliefMode)EditorGUILayout.EnumPopup("Modo de Relevo", _reliefMode);
+            bool reliefModeChanged = EditorGUI.EndChangeCheck();
+
+            if (worldScaleChanged || reliefModeChanged)
             {
-                _verticalScale = _worldScale * 0.65f;
+                _verticalScale = _reliefMode == MapReliefMode.SmoothRelief
+                    ? Mathf.Clamp(_worldScale * 0.50f, 0.08f, 1.00f)
+                    : Mathf.Clamp(_worldScale * 0.65f, 0.08f, 1.00f);
             }
 
-            _reliefMode = (MapReliefMode)EditorGUILayout.EnumPopup("Modo de Relevo", _reliefMode);
             using (new EditorGUI.DisabledScope(_reliefMode == MapReliefMode.FlatBase))
             {
                 _verticalScale = EditorGUILayout.Slider("Vertical Scale (Relevo)", _verticalScale, 0.08f, 1.00f);
                 _maxRoadGrade = EditorGUILayout.Slider("Max Road Grade", _maxRoadGrade, 0.05f, 0.25f);
             }
+            _generateCurbs = EditorGUILayout.Toggle("Gerar Bermas (Curbs)", _generateCurbs);
             _originLat = EditorGUILayout.DoubleField("Origem Mutamba Lat", _originLat);
             _originLon = EditorGUILayout.DoubleField("Origem Mutamba Lon", _originLon);
 
@@ -300,7 +311,8 @@ namespace Quadradinho.Editor
                     updateBuildSettings: true,
                     verticalScale: _verticalScale,
                     maxRoadGrade: _maxRoadGrade,
-                    reliefMode: _reliefMode);
+                    reliefMode: _reliefMode,
+                    generateCurbs: _generateCurbs);
             }
 
             EditorGUILayout.Space(4f);
@@ -351,7 +363,8 @@ namespace Quadradinho.Editor
             bool updateBuildSettings = true,
             float verticalScale = -1f,
             float maxRoadGrade = LuandaRoadReliefSolverAndStructures.DefaultMaxRoadGrade,
-            MapReliefMode reliefMode = MapReliefMode.SmoothRelief)
+            MapReliefMode reliefMode = MapReliefMode.SmoothRelief,
+            bool generateCurbs = false)
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode)
             {
@@ -365,7 +378,10 @@ namespace Quadradinho.Editor
                 throw new FileNotFoundException($"GeoJSON não encontrado em: {fullPath}");
             }
 
-            float effectiveVerticalScale = verticalScale > 0f ? verticalScale : (worldScale * 0.65f);
+            float defaultVerticalScale = reliefMode == MapReliefMode.SmoothRelief
+                ? (worldScale * 0.50f)
+                : (worldScale * 0.65f);
+            float effectiveVerticalScale = verticalScale > 0f ? verticalScale : defaultVerticalScale;
 
             MaterialsBundle mats = LoadMaterials();
             List<RoadFeatureData> roads = ParseGeoJsonRoads(fullPath, worldScale, originLon: originLon, originLat: originLat);
@@ -391,13 +407,14 @@ namespace Quadradinho.Editor
                 LuandaCoastlineAndHorizonBuilder.CreateSmoothedTerrain(
                     mapBounds, elevationGrid, originLon, originLat, worldScale, effectiveVerticalScale, reliefMode);
 
-            // 2. Sanitize & solve road elevations according to MapReliefMode (FlatBase => strict Y=0.00f everywhere)
+            // 2. Sanitize & solve road elevations according to MapReliefMode
+            //    (FlatBase => strict Y=0.00f; SmoothRelief => terrain-driven draping at groundY+0.18m)
             LuandaRoadReliefSolverAndStructures.SanitizationSummary sanitization =
                 LuandaRoadReliefSolverAndStructures.SolveRoadElevations(
                     roads, terrainCtx, maxRoadGrade, reliefMode);
 
-            // 3. Carve/flatten Terrain under roads ONLY when relief is active (unnecessary in FlatBase)
-            if (reliefMode != MapReliefMode.FlatBase)
+            // 3. Carve/flatten Terrain under roads ONLY when ReliefWithStructures is active (SmoothRelief drapes directly on Terrain)
+            if (reliefMode == MapReliefMode.ReliefWithStructures)
             {
                 LuandaCoastlineAndHorizonBuilder.CarveTerrainUnderRoads(terrainCtx, roads);
             }
@@ -407,7 +424,12 @@ namespace Quadradinho.Editor
 
             // 5. Generate 3D road deck/curb/lane meshes & viaduct/tunnel concrete structures (skipped in FlatBase/SmoothRelief)
             int meshChunks = 0;
-            BuildRoadNetwork(roads, mats, reliefMode, out int trunkPrimary, out int secondary, out int tertiary, out int unpavedCount, out SplineContainer[] trafficSplines, ref meshChunks);
+            Terrain smoothTerrain = terrainCtx != null ? terrainCtx.TerrainComponent : null;
+            float smoothTerrainBaseY = smoothTerrain != null ? smoothTerrain.transform.position.y : 0f;
+            Func<float, float, float> smoothDrapedEdgeSampler = reliefMode == MapReliefMode.SmoothRelief && smoothTerrain != null
+                ? (wx, wz) => smoothTerrain.SampleHeight(new Vector3(wx, 0f, wz)) + smoothTerrainBaseY + 0.18f
+                : (Func<float, float, float>)null;
+            BuildRoadNetwork(roads, mats, reliefMode, generateCurbs, smoothDrapedEdgeSampler, out int trunkPrimary, out int secondary, out int tertiary, out int unpavedCount, out SplineContainer[] trafficSplines, ref meshChunks);
             LuandaRoadReliefSolverAndStructures.StructuresBuildReport structReport =
                 LuandaRoadReliefSolverAndStructures.BuildBridgesAndTunnels(
                     roads, terrainCtx, mats, reliefMode);
@@ -543,14 +565,19 @@ namespace Quadradinho.Editor
             int totalProbesChecked = 0;
             int nodesBelowTerrain = 0;
             float worstMargin = float.MaxValue;
+            string worstMarginRoadName = string.Empty;
             float maxActualGrade = 0f;
             string maxGradeRoadName = string.Empty;
 
-            void CheckProbe(Vector3 probe)
+            void CheckProbe(Vector3 probe, string roadName)
             {
                 float sampledY = ter.SampleHeight(probe) + terBaseY;
                 float margin = probe.y - sampledY;
-                if (margin < worstMargin) worstMargin = margin;
+                if (margin < worstMargin)
+                {
+                    worstMargin = margin;
+                    worstMarginRoadName = roadName;
+                }
                 if (probe.y < sampledY) nodesBelowTerrain++;
                 totalProbesChecked++;
             }
@@ -587,6 +614,23 @@ namespace Quadradinho.Editor
                         : Vector3.forward;
                     Vector3 right = new Vector3(flatDir.z, 0f, -flatDir.x);
 
+                    bool useDrapedEdges = reliefMode == MapReliefMode.SmoothRelief;
+                    float leftYA = a.y;
+                    float leftYB = b.y;
+                    float rightYA = a.y;
+                    float rightYB = b.y;
+                    if (useDrapedEdges)
+                    {
+                        Vector3 leftA = a - right * halfW;
+                        Vector3 leftB = b - right * halfW;
+                        Vector3 rightA = a + right * halfW;
+                        Vector3 rightB = b + right * halfW;
+                        leftYA = ter.SampleHeight(leftA) + terBaseY + 0.18f;
+                        leftYB = ter.SampleHeight(leftB) + terBaseY + 0.18f;
+                        rightYA = ter.SampleHeight(rightA) + terBaseY + 0.18f;
+                        rightYB = ter.SampleHeight(rightB) + terBaseY + 0.18f;
+                    }
+
                     for (int s = 0; s <= steps; s++)
                     {
                         if (i > 0 && s == 0) continue;
@@ -595,9 +639,17 @@ namespace Quadradinho.Editor
                         float off = Mathf.Lerp(offA, offB, t);
                         if (enableGradeSeparatedStructures && off > 0.25f) continue;
 
-                        CheckProbe(center);
-                        CheckProbe(center - right * halfW);
-                        CheckProbe(center + right * halfW);
+                        Vector3 leftProbe = center - right * halfW;
+                        Vector3 rightProbe = center + right * halfW;
+                        if (useDrapedEdges)
+                        {
+                            leftProbe.y = Mathf.Lerp(leftYA, leftYB, t);
+                            rightProbe.y = Mathf.Lerp(rightYA, rightYB, t);
+                        }
+
+                        CheckProbe(center, road.RoadName);
+                        CheckProbe(leftProbe, road.RoadName);
+                        CheckProbe(rightProbe, road.RoadName);
                     }
                 }
             }
@@ -612,13 +664,17 @@ namespace Quadradinho.Editor
                 $"Mantidos: viadutos={sanitization.RealViaductsKept} / túneis={sanitization.RealTunnelsKept}, " +
                 $"Nivelados={sanitization.TotalLeveledToSurface} (pontes={sanitization.MicroBridgesLeveled}, túneis={sanitization.MicroTunnelsLeveled}, rampas={sanitization.UnsafeApproachLeveled}), " +
                 $"Declive máx={maxActualGrade * 100f:F2}% ('{maxGradeRoadName}'), " +
-                $"Sondas @3m (centro+bordas) abaixo do terreno={nodesBelowTerrain}/{totalProbesChecked} (margem mínima={worstMargin:F3}m).";
+                $"Sondas @3m (centro+bordas) abaixo do terreno={nodesBelowTerrain}/{totalProbesChecked} (margem mínima={worstMargin:F3}m em '{worstMarginRoadName}').";
+
+            bool isSmoothRelief = reliefMode == MapReliefMode.SmoothRelief;
+            bool gradeExceeded = isSmoothRelief ? (maxActualGrade > 0.055f) : (!enableGradeSeparatedStructures && maxActualGrade > 0.080f);
+            bool marginLow = isSmoothRelief && worstMargin < 0.10f;
 
             if (nodesBelowTerrain > 0)
             {
                 Debug.LogError(summary);
             }
-            else if (!enableGradeSeparatedStructures && maxActualGrade > 0.080f)
+            else if (gradeExceeded || marginLow)
             {
                 Debug.LogWarning(summary);
             }
@@ -765,13 +821,18 @@ namespace Quadradinho.Editor
                 bool isRoundabout = string.Equals(properties["junction"]?.Value<string>(), "roundabout", StringComparison.OrdinalIgnoreCase);
                 bool isBridge = string.Equals(properties["bridge"]?.Value<string>(), "yes", StringComparison.OrdinalIgnoreCase);
                 bool isTunnel = string.Equals(properties["tunnel"]?.Value<string>(), "yes", StringComparison.OrdinalIgnoreCase);
+                string onewayRaw = properties["oneway"]?.Value<string>();
+                bool isOneway = string.Equals(onewayRaw, "yes", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(onewayRaw, "1", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(onewayRaw, "-1", StringComparison.OrdinalIgnoreCase);
                 int layer = ParseFirstInt(properties["layer"], 0);
                 int lanes = ParseFirstInt(properties["lanes"], 0);
+                int resolvedLanes = lanes > 0 ? lanes : EstimateFallbackLanes(hwLower, isOneway);
                 RoadHierarchyGroup hierarchy = ClassifyHierarchy(hwLower);
-                float widthMeters = ResolveRoadWidth(hwLower, lanes);
+                float widthMeters = ResolveRoadWidth(hwLower, resolvedLanes);
 
                 string rawSurface = properties["surface"]?.Value<string>() ?? "asphalt";
-                RoadSurfaceKind surfaceKind = RoadSurfaceTag.ParseSurfaceKind(rawSurface);
+                RoadSurfaceKind surfaceKind = ResolveRoadSurfaceKind(hwLower, rawSurface);
 
                 float baseY = ResolveBaseElevation(hierarchy, isRoundabout, isTunnel, layer);
 
@@ -796,7 +857,7 @@ namespace Quadradinho.Editor
                 {
                     RoadName = properties["name"]?.Value<string>() ?? hwLower,
                     Highway = hwLower,
-                    Lanes = lanes > 0 ? lanes : EstimateFallbackLanes(hwLower),
+                    Lanes = resolvedLanes,
                     WidthMeters = widthMeters,
                     Hierarchy = hierarchy,
                     SurfaceKind = surfaceKind,
@@ -837,31 +898,51 @@ namespace Quadradinho.Editor
             return RoadHierarchyGroup.TertiaryUnclassified;
         }
 
-        private static float ResolveRoadWidth(string highwayLower, int explicitLanes)
+        private static float ResolveRoadWidth(string highwayLower, int resolvedLanes)
         {
-            if (explicitLanes > 0)
+            int lanes = Mathf.Max(1, resolvedLanes);
+            float width = lanes * 4.0f;
+
+            if (lanes == 1)
             {
-                return explicitLanes * 3.5f;
+                width = Mathf.Max(width, 6.5f);
+            }
+            else if (lanes == 2)
+            {
+                float minTwoLane = (highwayLower == "secondary" || highwayLower == "secondary_link") ? 9.5f : 8.5f;
+                width = Mathf.Max(width, minTwoLane);
             }
 
             if (highwayLower == "trunk" || highwayLower == "primary")
             {
-                return 12f;
+                width = Mathf.Max(width, 12.5f);
             }
 
-            if (highwayLower == "secondary")
-            {
-                return 9f;
-            }
-
-            return 7f;
+            return width;
         }
 
-        private static int EstimateFallbackLanes(string highwayLower)
+        private static RoadSurfaceKind ResolveRoadSurfaceKind(string highwayLower, string rawSurface)
+        {
+            if (!string.Equals(highwayLower, "unclassified", StringComparison.Ordinal))
+            {
+                return RoadSurfaceKind.Asphalt;
+            }
+
+            RoadSurfaceKind parsed = RoadSurfaceTag.ParseSurfaceKind(rawSurface);
+            return (parsed == RoadSurfaceKind.Dirt || parsed == RoadSurfaceKind.Unpaved)
+                ? parsed
+                : RoadSurfaceKind.Asphalt;
+        }
+
+        private static int EstimateFallbackLanes(string highwayLower, bool isOneway)
         {
             if (highwayLower == "trunk" || highwayLower == "primary") return 3;
             if (highwayLower == "secondary") return 2;
-            return 2;
+            if (highwayLower.EndsWith("_link", StringComparison.Ordinal))
+            {
+                return isOneway ? 1 : 2;
+            }
+            return isOneway ? 1 : 2;
         }
 
         private static float ResolveBaseElevation(RoadHierarchyGroup hierarchy, bool isRoundabout, bool isTunnel, int layer)
@@ -869,16 +950,20 @@ namespace Quadradinho.Editor
             return 0f;
         }
 
-        internal static float ResolveHierarchySurfaceOffset(RoadHierarchyGroup hierarchy, bool isRoundabout)
+        internal static float ResolveHierarchySurfaceOffset(
+            RoadHierarchyGroup hierarchy,
+            bool isRoundabout,
+            MapReliefMode reliefMode = MapReliefMode.SmoothRelief)
         {
+            bool useSmoothReliefOffsets = reliefMode != MapReliefMode.FlatBase;
             if (isRoundabout || hierarchy == RoadHierarchyGroup.TrunkPrimary)
             {
-                return 0.024f;
+                return useSmoothReliefOffsets ? 0.030f : 0.024f;
             }
 
             if (hierarchy == RoadHierarchyGroup.Secondary)
             {
-                return 0.012f;
+                return useSmoothReliefOffsets ? 0.015f : 0.012f;
             }
 
             return 0f;
@@ -898,6 +983,8 @@ namespace Quadradinho.Editor
             List<RoadFeatureData> roads,
             MaterialsBundle mats,
             MapReliefMode reliefMode,
+            bool generateCurbs,
+            Func<float, float, float> sampleDrapedEdgeWorldY,
             out int trunkPrimaryCount,
             out int secondaryCount,
             out int tertiaryCount,
@@ -906,7 +993,12 @@ namespace Quadradinho.Editor
             ref int meshChunkCount)
         {
             bool enableGradeSeparatedStructures = reliefMode == MapReliefMode.ReliefWithStructures;
-            float baseGroundSkirtDrop = reliefMode == MapReliefMode.FlatBase ? 0.25f : 1.10f;
+            bool emitCurbs = reliefMode == MapReliefMode.SmoothRelief
+                ? generateCurbs
+                : (generateCurbs || reliefMode == MapReliefMode.FlatBase);
+            float baseGroundSkirtDrop = reliefMode == MapReliefMode.FlatBase
+                ? 0.25f
+                : (reliefMode == MapReliefMode.SmoothRelief ? 0.45f : 1.10f);
 
             trunkPrimaryCount = 0;
             secondaryCount = 0;
@@ -931,16 +1023,40 @@ namespace Quadradinho.Editor
             };
 
             var surfaceChunks = new Dictionary<(RoadHierarchyGroup hierarchy, RoadSurfaceKind surface), ChunkAccumulator>();
-            var curbChunks = new Dictionary<RoadHierarchyGroup, ChunkAccumulator>();
+            var curbChunks = emitCurbs ? new Dictionary<RoadHierarchyGroup, ChunkAccumulator>() : null;
             var laneLineChunks = new Dictionary<RoadHierarchyGroup, ChunkAccumulator>();
+            Transform apronRoot = CreateChild(root.transform, "Junction_Aprons", isStatic: true).transform;
+            var apronAsphaltAcc = new ChunkAccumulator
+            {
+                SurfaceKind = RoadSurfaceKind.Asphalt,
+                RawSurface = "asphalt",
+                RepresentativeHighway = "junction"
+            };
+            var apronGroundAcc = new ChunkAccumulator
+            {
+                SurfaceKind = RoadSurfaceKind.Ground,
+                RawSurface = "ground",
+                RepresentativeHighway = "junction"
+            };
 
-            Dictionary<LuandaRoadReliefSolverAndStructures.GraphNodeKey, int> junctionDegreeMap =
-                BuildRoadJunctionDegrees(roads, enableGradeSeparatedStructures);
-            (float minX, float maxX, float minZ, float maxZ)[] roadBoundsXZ = BuildRoadBoundsXZ(roads);
+            Dictionary<LuandaRoadReliefSolverAndStructures.GraphNodeKey, int> junctionDegreeMap = emitCurbs
+                ? BuildRoadJunctionDegrees(roads, enableGradeSeparatedStructures)
+                : null;
+            (float minX, float maxX, float minZ, float maxZ)[] roadBoundsXZ = emitCurbs
+                ? BuildRoadBoundsXZ(roads)
+                : null;
+
+            List<JunctionPadZone> junctionZones = BuildJunctionApronsAndCollectZones(
+                roads, enableGradeSeparatedStructures, baseGroundSkirtDrop, sampleDrapedEdgeWorldY,
+                apronRoot, mats, apronAsphaltAcc, apronGroundAcc, ref meshChunkCount);
+            Dictionary<(int bx, int bz), List<JunctionPadZone>> junctionZoneBuckets = BuildJunctionZoneBuckets(junctionZones);
 
             foreach (RoadHierarchyGroup grp in Enum.GetValues(typeof(RoadHierarchyGroup)))
             {
-                curbChunks[grp] = new ChunkAccumulator();
+                if (emitCurbs)
+                {
+                    curbChunks[grp] = new ChunkAccumulator();
+                }
                 laneLineChunks[grp] = new ChunkAccumulator();
             }
 
@@ -965,7 +1081,7 @@ namespace Quadradinho.Editor
                     unpavedOrDirtCount++;
                 }
 
-                // 1. Add spline to Unity.Splines container for this hierarchy (exact physical consensual Y)
+                // 1. Add spline to Unity.Splines container for this hierarchy (exact physical draped Y)
                 var spline = new Spline();
                 for (int p = 0; p < road.Points.Length; p++)
                 {
@@ -975,17 +1091,17 @@ namespace Quadradinho.Editor
                 spline.Closed = false;
                 splineContainers[road.Hierarchy].splines.Add(spline);
 
-                // 2. Build visual deck (+0.024f/+0.012f/0.000f hierarchy offset + 0.25m skirt in FlatBase on ground, 0m on active viaducts)
-                //    AND collider deck at exact consensual shared Y (0 junction step in physics!)
+                // 2. Build visual deck (+0.030f/+0.015f/0.000f hierarchy offset + asphalt side skirt on ground)
+                //    AND collider deck at exact physical Y (groundY + 0.18f in SmoothRelief)
                 int activeLayer = ResolveActiveRoadLayer(road, enableGradeSeparatedStructures);
                 float deckSkirtDrop = activeLayer > 0 ? 0f : baseGroundSkirtDrop;
-                float visualOffset = ResolveHierarchySurfaceOffset(road.Hierarchy, road.IsRoundabout);
+                float visualOffset = ResolveHierarchySurfaceOffset(road.Hierarchy, road.IsRoundabout, reliefMode);
                 Mesh visualDeckMesh = BuildRibbonMesh(
                     road.Points, road.WidthMeters, road.WidthMeters * 0.25f, 6f,
-                    skirtDropMeters: deckSkirtDrop, visualYOffset: visualOffset);
+                    skirtDropMeters: deckSkirtDrop, visualYOffset: visualOffset, sampleDrapedEdgeWorldY: sampleDrapedEdgeWorldY);
                 Mesh colliderDeckMesh = BuildRibbonMesh(
                     road.Points, road.WidthMeters, road.WidthMeters * 0.25f, 6f,
-                    skirtDropMeters: 0f, visualYOffset: 0f);
+                    skirtDropMeters: 0f, visualYOffset: 0f, sampleDrapedEdgeWorldY: sampleDrapedEdgeWorldY);
 
                 if (visualDeckMesh != null && visualDeckMesh.vertexCount > 0)
                 {
@@ -1018,29 +1134,37 @@ namespace Quadradinho.Editor
                     UnityEngine.Object.DestroyImmediate(colliderDeckMesh);
                 }
 
-                // 3. Build decorative concrete curbs (no MeshCollider) retracted from junctions (degree >= 3)
-                Mesh curbMesh = BuildCurbMeshes(
-                    road.Points, road.WidthMeters, curbWidth: CurbWidthMeters,
-                    road.StructureOffsets, roads, rIdx, junctionDegreeMap, visualOffset, activeLayer,
-                    skirtDropMeters: baseGroundSkirtDrop, roadBoundsXZ: roadBoundsXZ);
-                if (curbMesh != null && curbMesh.vertexCount > 0)
+                // 3. Decorative concrete curbs (disabled by default in SmoothRelief to eliminate crossing streaks)
+                if (emitCurbs)
                 {
-                    AddMeshWithChunkFlush(
-                        curbChunks[road.Hierarchy], curbMesh,
-                        groupRoots[road.Hierarchy],
-                        $"CurbMesh_{road.Hierarchy}",
-                        mats.Curb,
-                        withCollider: false,
-                        attachSurfaceTag: false,
-                        ref meshChunkCount);
+                    Mesh curbMesh = BuildCurbMeshes(
+                        road.Points, road.WidthMeters, curbWidth: CurbWidthMeters,
+                        road.StructureOffsets, roads, rIdx, junctionDegreeMap, visualOffset, activeLayer,
+                        skirtDropMeters: baseGroundSkirtDrop, roadBoundsXZ: roadBoundsXZ);
+                    if (curbMesh != null && curbMesh.vertexCount > 0)
+                    {
+                        AddMeshWithChunkFlush(
+                            curbChunks[road.Hierarchy], curbMesh,
+                            groupRoots[road.Hierarchy],
+                            $"CurbMesh_{road.Hierarchy}",
+                            mats.Curb,
+                            withCollider: false,
+                            attachSurfaceTag: false,
+                            ref meshChunkCount);
+                    }
                 }
 
-                // 4. Center dashed lane markings on trunk / primary / secondary (+0.008f above visual mesh)
-                bool drawsCenterLine = road.Highway == "trunk" || road.Highway == "primary" || road.Highway == "secondary";
+                // 4. Center dashed lane markings ONLY for >= 2 lanes & >= 8.0m width, suppressed inside junctions
+                bool drawsCenterLine = road.SurfaceKind == RoadSurfaceKind.Asphalt
+                    && road.Lanes >= 2
+                    && road.WidthMeters >= 8.0f;
                 if (drawsCenterLine)
                 {
                     Mesh dashMesh = BuildCenterDashLinesMesh(
-                        road.Points, dashWidth: 0.22f, dashLength: 3.2f, gapLength: 4.3f, verticalOffset: visualOffset + 0.008f);
+                        road.Points, dashWidth: 0.22f, dashLength: 3.2f, gapLength: 4.3f,
+                        verticalOffset: visualOffset + 0.008f,
+                        junctionBuckets: junctionZoneBuckets,
+                        roadLayer: activeLayer);
                     if (dashMesh != null && dashMesh.vertexCount > 0)
                     {
                         AddMeshWithChunkFlush(
@@ -1073,11 +1197,21 @@ namespace Quadradinho.Editor
                     ref meshChunkCount);
             }
 
+            FlushChunkAccumulator(
+                apronAsphaltAcc, apronRoot, "RoadMesh_JunctionAprons_Asphalt",
+                mats.Asphalt, withCollider: true, attachSurfaceTag: true, ref meshChunkCount);
+            FlushChunkAccumulator(
+                apronGroundAcc, apronRoot, "RoadMesh_JunctionAprons_Ground",
+                mats.Ground, withCollider: true, attachSurfaceTag: true, ref meshChunkCount);
+
             foreach (RoadHierarchyGroup grp in Enum.GetValues(typeof(RoadHierarchyGroup)))
             {
-                FlushChunkAccumulator(
-                    curbChunks[grp], groupRoots[grp], $"CurbMesh_{grp}",
-                    mats.Curb, withCollider: false, attachSurfaceTag: false, ref meshChunkCount);
+                if (emitCurbs)
+                {
+                    FlushChunkAccumulator(
+                        curbChunks[grp], groupRoots[grp], $"CurbMesh_{grp}",
+                        mats.Curb, withCollider: false, attachSurfaceTag: false, ref meshChunkCount);
+                }
                 FlushChunkAccumulator(
                     laneLineChunks[grp], groupRoots[grp], $"LaneLineMesh_{grp}",
                     mats.LaneLine, withCollider: false, attachSurfaceTag: false, ref meshChunkCount);
@@ -1243,21 +1377,25 @@ namespace Quadradinho.Editor
             float uScale,
             float vMetersPerTile,
             float skirtDropMeters = 0f,
-            float visualYOffset = 0f)
+            float visualYOffset = 0f,
+            Func<float, float, float> sampleDrapedEdgeWorldY = null)
         {
             if (points == null || points.Length < 2) return null;
 
             int count = points.Length;
             bool emitSkirts = skirtDropMeters > 0.01f;
+            bool drapeEdges = sampleDrapedEdgeWorldY != null;
+            int topStride = drapeEdges ? 3 : 2;
             float halfW = width * 0.5f;
 
-            var verts = new List<Vector3>(emitSkirts ? count * 6 : count * 2);
-            var normals = new List<Vector3>(emitSkirts ? count * 6 : count * 2);
-            var uvs = new List<Vector2>(emitSkirts ? count * 6 : count * 2);
-            var tris = new List<int>(emitSkirts ? (count - 1) * 18 : (count - 1) * 6);
+            var verts = new List<Vector3>(count * (topStride + (emitSkirts ? 4 : 0)));
+            var normals = new List<Vector3>(verts.Capacity);
+            var uvs = new List<Vector2>(verts.Capacity);
+            var tris = new List<int>((count - 1) * ((drapeEdges ? 12 : 6) + (emitSkirts ? 12 : 0)));
 
             var miters = new Vector3[count];
             var topLeft = new Vector3[count];
+            var topCenter = drapeEdges ? new Vector3[count] : null;
             var topRight = new Vector3[count];
             var arcUvs = new float[count];
 
@@ -1267,33 +1405,67 @@ namespace Quadradinho.Editor
                 if (i > 0) dist += Vector3.Distance(points[i - 1], points[i]);
                 miters[i] = ComputeMiterRight(points, i, halfW);
                 Vector3 center = points[i] + new Vector3(0f, visualYOffset, 0f);
-                topLeft[i] = center - miters[i];
-                topRight[i] = center + miters[i];
+                Vector3 lPos = center - miters[i];
+                Vector3 rPos = center + miters[i];
+                if (drapeEdges)
+                {
+                    lPos.y = sampleDrapedEdgeWorldY(lPos.x, lPos.z) + visualYOffset;
+                    rPos.y = sampleDrapedEdgeWorldY(rPos.x, rPos.z) + visualYOffset;
+                    topCenter[i] = center;
+                }
+                topLeft[i] = lPos;
+                topRight[i] = rPos;
                 arcUvs[i] = dist / Mathf.Max(0.5f, vMetersPerTile);
             }
 
             // 1. Main road driving top deck
+            float maxU = Mathf.Max(1f, uScale);
             for (int i = 0; i < count; i++)
             {
-                verts.Add(topLeft[i]);
-                verts.Add(topRight[i]);
-
                 Vector3 fwd3D = i < count - 1 ? (points[i + 1] - points[i]) : (points[i] - points[i - 1]);
-                Vector3 slopeNorm = fwd3D.sqrMagnitude > 0.0001f && miters[i].sqrMagnitude > 0.0001f
-                    ? Vector3.Cross(fwd3D.normalized, miters[i].normalized).normalized
+                Vector3 acrossVec = drapeEdges ? (topRight[i] - topLeft[i]) : miters[i];
+                Vector3 slopeNorm = fwd3D.sqrMagnitude > 0.0001f && acrossVec.sqrMagnitude > 0.0001f
+                    ? Vector3.Cross(fwd3D.normalized, acrossVec.normalized).normalized
                     : Vector3.up;
                 if (slopeNorm.y < 0f) slopeNorm = -slopeNorm;
-                normals.Add(slopeNorm);
-                normals.Add(slopeNorm);
 
-                uvs.Add(new Vector2(0f, arcUvs[i]));
-                uvs.Add(new Vector2(Mathf.Max(1f, uScale), arcUvs[i]));
-
-                if (i < count - 1)
+                if (drapeEdges)
                 {
-                    int vIdx = i * 2;
-                    tris.Add(vIdx); tris.Add(vIdx + 2); tris.Add(vIdx + 1);
-                    tris.Add(vIdx + 1); tris.Add(vIdx + 2); tris.Add(vIdx + 3);
+                    verts.Add(topLeft[i]);
+                    verts.Add(topCenter[i]);
+                    verts.Add(topRight[i]);
+                    normals.Add(slopeNorm);
+                    normals.Add(slopeNorm);
+                    normals.Add(slopeNorm);
+                    uvs.Add(new Vector2(0f, arcUvs[i]));
+                    uvs.Add(new Vector2(maxU * 0.5f, arcUvs[i]));
+                    uvs.Add(new Vector2(maxU, arcUvs[i]));
+
+                    if (i < count - 1)
+                    {
+                        int vIdx = i * 3;
+                        int next = (i + 1) * 3;
+                        tris.Add(vIdx); tris.Add(next); tris.Add(vIdx + 1);
+                        tris.Add(vIdx + 1); tris.Add(next); tris.Add(next + 1);
+                        tris.Add(vIdx + 1); tris.Add(next + 1); tris.Add(vIdx + 2);
+                        tris.Add(vIdx + 2); tris.Add(next + 1); tris.Add(next + 2);
+                    }
+                }
+                else
+                {
+                    verts.Add(topLeft[i]);
+                    verts.Add(topRight[i]);
+                    normals.Add(slopeNorm);
+                    normals.Add(slopeNorm);
+                    uvs.Add(new Vector2(0f, arcUvs[i]));
+                    uvs.Add(new Vector2(maxU, arcUvs[i]));
+
+                    if (i < count - 1)
+                    {
+                        int vIdx = i * 2;
+                        tris.Add(vIdx); tris.Add(vIdx + 2); tris.Add(vIdx + 1);
+                        tris.Add(vIdx + 1); tris.Add(vIdx + 2); tris.Add(vIdx + 3);
+                    }
                 }
             }
 
@@ -1721,14 +1893,564 @@ namespace Quadradinho.Editor
             return false;
         }
 
+        internal readonly struct JunctionPadZone
+        {
+            public readonly Vector3 Center;
+            public readonly float Radius;
+            public readonly int Layer;
+
+            public JunctionPadZone(Vector3 center, float radius, int layer)
+            {
+                Center = center;
+                Radius = radius;
+                Layer = layer;
+            }
+        }
+
+        private struct JunctionArmInfo
+        {
+            public Vector2 Dir;
+            public float Angle;
+            public float HalfW;
+            public float MaxReach;
+            public bool HasAsphalt;
+            public RoadHierarchyGroup Hierarchy;
+        }
+
+        private static List<JunctionPadZone> BuildJunctionApronsAndCollectZones(
+            List<RoadFeatureData> roads,
+            bool enableGradeSeparatedStructures,
+            float baseGroundSkirtDrop,
+            Func<float, float, float> sampleDrapedEdgeWorldY,
+            Transform apronRoot,
+            MaterialsBundle mats,
+            ChunkAccumulator apronAsphaltAcc,
+            ChunkAccumulator apronGroundAcc,
+            ref int meshChunkCount)
+        {
+            var zones = new List<JunctionPadZone>(512);
+            if (roads == null || roads.Count == 0) return zones;
+
+            // 1. Cluster all road nodes spatially within <= 0.75m per layer
+            const float mergeRadiusSq = 0.75f * 0.75f;
+            var cellBuckets = new Dictionary<(int cx, int cz, int layer), List<int>>(4096);
+            var clusterPos = new List<Vector3>(8192);
+            var clusterLayer = new List<int>(8192);
+            var clusterOccurrences = new List<List<(int roadIdx, int ptIdx)>>(8192);
+
+            for (int r = 0; r < roads.Count; r++)
+            {
+                RoadFeatureData road = roads[r];
+                Vector3[] pts = road.Points;
+                if (pts == null || pts.Length < 2) continue;
+                int layer = ResolveActiveRoadLayer(road, enableGradeSeparatedStructures);
+
+                for (int i = 0; i < pts.Length; i++)
+                {
+                    Vector3 pt = pts[i];
+                    var p2 = new Vector2(pt.x, pt.z);
+                    int cx = Mathf.FloorToInt(pt.x);
+                    int cz = Mathf.FloorToInt(pt.z);
+                    int bestCluster = -1;
+                    float bestSq = mergeRadiusSq;
+
+                    for (int dz = -1; dz <= 1; dz++)
+                    {
+                        for (int dx = -1; dx <= 1; dx++)
+                        {
+                            if (!cellBuckets.TryGetValue((cx + dx, cz + dz, layer), out List<int> list))
+                            {
+                                continue;
+                            }
+                            for (int k = 0; k < list.Count; k++)
+                            {
+                                int cand = list[k];
+                                Vector3 cPos = clusterPos[cand];
+                                float dSq = (new Vector2(cPos.x, cPos.z) - p2).sqrMagnitude;
+                                if (dSq <= bestSq)
+                                {
+                                    bestSq = dSq;
+                                    bestCluster = cand;
+                                }
+                            }
+                        }
+                    }
+
+                    if (bestCluster < 0)
+                    {
+                        bestCluster = clusterPos.Count;
+                        clusterPos.Add(pt);
+                        clusterLayer.Add(layer);
+                        clusterOccurrences.Add(new List<(int, int)>(4));
+                        var key = (cx, cz, layer);
+                        if (!cellBuckets.TryGetValue(key, out List<int> bucket))
+                        {
+                            bucket = new List<int>(4);
+                            cellBuckets[key] = bucket;
+                        }
+                        bucket.Add(bestCluster);
+                    }
+
+                    clusterOccurrences[bestCluster].Add((r, i));
+                }
+            }
+
+            // 2. For every cluster with >= 3 distinct outgoing road arms, emit curved junction aprons & record exclusion zone
+            var armScratch = new List<JunctionArmInfo>(8);
+            var mergedArms = new List<JunctionArmInfo>(8);
+
+            for (int c = 0; c < clusterPos.Count; c++)
+            {
+                List<(int roadIdx, int ptIdx)> occ = clusterOccurrences[c];
+                if (occ.Count < 2) continue;
+
+                Vector3 center3 = clusterPos[c];
+                Vector2 center2 = new Vector2(center3.x, center3.z);
+                int layer = clusterLayer[c];
+                armScratch.Clear();
+
+                for (int o = 0; o < occ.Count; o++)
+                {
+                    int rIdx = occ[o].roadIdx;
+                    int pIdx = occ[o].ptIdx;
+                    RoadFeatureData road = roads[rIdx];
+                    Vector3[] pts = road.Points;
+                    float halfW = road.WidthMeters * 0.5f;
+                    bool hasAsphalt = road.SurfaceKind == RoadSurfaceKind.Asphalt;
+
+                    if (pIdx < pts.Length - 1 && TryExtractArmDirection(pts, pIdx, +1, center2, out Vector2 dirFwd, out float reachFwd))
+                    {
+                        armScratch.Add(new JunctionArmInfo
+                        {
+                            Dir = dirFwd,
+                            Angle = Mathf.Atan2(dirFwd.y, dirFwd.x),
+                            HalfW = halfW,
+                            MaxReach = reachFwd,
+                            HasAsphalt = hasAsphalt,
+                            Hierarchy = road.Hierarchy
+                        });
+                    }
+
+                    if (pIdx > 0 && TryExtractArmDirection(pts, pIdx, -1, center2, out Vector2 dirBack, out float reachBack))
+                    {
+                        armScratch.Add(new JunctionArmInfo
+                        {
+                            Dir = dirBack,
+                            Angle = Mathf.Atan2(dirBack.y, dirBack.x),
+                            HalfW = halfW,
+                            MaxReach = reachBack,
+                            HasAsphalt = hasAsphalt,
+                            Hierarchy = road.Hierarchy
+                        });
+                    }
+                }
+
+                if (armScratch.Count < 3) continue;
+
+                armScratch.Sort((a, b) => a.Angle.CompareTo(b.Angle));
+                mergedArms.Clear();
+                for (int i = 0; i < armScratch.Count; i++)
+                {
+                    JunctionArmInfo cand = armScratch[i];
+                    if (mergedArms.Count > 0 && Mathf.Abs(Mathf.DeltaAngle(mergedArms[mergedArms.Count - 1].Angle * Mathf.Rad2Deg, cand.Angle * Mathf.Rad2Deg)) < 14f)
+                    {
+                        JunctionArmInfo prev = mergedArms[mergedArms.Count - 1];
+                        prev.HalfW = Mathf.Max(prev.HalfW, cand.HalfW);
+                        prev.MaxReach = Mathf.Max(prev.MaxReach, cand.MaxReach);
+                        prev.HasAsphalt |= cand.HasAsphalt;
+                        if (cand.Hierarchy < prev.Hierarchy) prev.Hierarchy = cand.Hierarchy;
+                        mergedArms[mergedArms.Count - 1] = prev;
+                    }
+                    else
+                    {
+                        mergedArms.Add(cand);
+                    }
+                }
+
+                if (mergedArms.Count >= 2 &&
+                    Mathf.Abs(Mathf.DeltaAngle(mergedArms[0].Angle * Mathf.Rad2Deg, mergedArms[mergedArms.Count - 1].Angle * Mathf.Rad2Deg)) < 14f)
+                {
+                    JunctionArmInfo first = mergedArms[0];
+                    JunctionArmInfo last = mergedArms[mergedArms.Count - 1];
+                    first.HalfW = Mathf.Max(first.HalfW, last.HalfW);
+                    first.MaxReach = Mathf.Max(first.MaxReach, last.MaxReach);
+                    first.HasAsphalt |= last.HasAsphalt;
+                    mergedArms[0] = first;
+                    mergedArms.RemoveAt(mergedArms.Count - 1);
+                }
+
+                if (mergedArms.Count < 3) continue;
+
+                float maxHalfW = 0f;
+                bool anyAsphalt = false;
+                for (int i = 0; i < mergedArms.Count; i++)
+                {
+                    if (mergedArms[i].HalfW > maxHalfW) maxHalfW = mergedArms[i].HalfW;
+                    anyAsphalt |= mergedArms[i].HasAsphalt;
+                }
+
+                float padRadius = Mathf.Clamp(maxHalfW + 4.8f, 6.5f, 14.5f);
+                zones.Add(new JunctionPadZone(center3, padRadius, layer));
+
+                // Skip raised viaduct junction aprons (structures handle decks cleanly above ground)
+                if (layer != 0 && enableGradeSeparatedStructures) continue;
+
+                BuildSingleJunctionApronMeshes(
+                    center3, mergedArms, baseGroundSkirtDrop, sampleDrapedEdgeWorldY,
+                    out Mesh visualMesh, out Mesh colliderMesh);
+
+                if (visualMesh != null && visualMesh.vertexCount > 0)
+                {
+                    ChunkAccumulator targetAcc = anyAsphalt ? apronAsphaltAcc : apronGroundAcc;
+                    targetAcc.SegmentCount++;
+                    targetAcc.LanesSum += 2;
+                    Material mat = anyAsphalt ? mats.Asphalt : mats.Ground;
+                    string prefix = anyAsphalt ? "RoadMesh_JunctionAprons_Asphalt" : "RoadMesh_JunctionAprons_Ground";
+                    AddMeshWithChunkFlush(
+                        targetAcc, visualMesh, apronRoot, prefix, mat,
+                        withCollider: true, attachSurfaceTag: true, ref meshChunkCount,
+                        colliderPieceMesh: colliderMesh);
+                }
+                else if (colliderMesh != null)
+                {
+                    UnityEngine.Object.DestroyImmediate(colliderMesh);
+                }
+            }
+
+            return zones;
+        }
+
+        private static bool TryExtractArmDirection(
+            Vector3[] pts,
+            int startIdx,
+            int stepSign,
+            Vector2 centerXZ,
+            out Vector2 dirXZ,
+            out float maxReach)
+        {
+            int idx = startIdx;
+            float accumLen = 0f;
+            Vector2 prev = centerXZ;
+            Vector2 targetDirPos = centerXZ;
+            bool capturedDir = false;
+
+            while ((stepSign > 0 && idx + 1 < pts.Length) || (stepSign < 0 && idx - 1 >= 0))
+            {
+                idx += stepSign;
+                Vector2 cur = new Vector2(pts[idx].x, pts[idx].z);
+                float seg = Vector2.Distance(prev, cur);
+                accumLen += seg;
+                prev = cur;
+
+                if (!capturedDir && (cur - centerXZ).sqrMagnitude >= 4.0f)
+                {
+                    targetDirPos = cur;
+                    capturedDir = true;
+                }
+
+                if (accumLen >= 20f && capturedDir) break;
+            }
+
+            if (!capturedDir)
+            {
+                int fallbackIdx = stepSign > 0 ? Mathf.Min(pts.Length - 1, startIdx + 1) : Mathf.Max(0, startIdx - 1);
+                targetDirPos = new Vector2(pts[fallbackIdx].x, pts[fallbackIdx].z);
+            }
+
+            Vector2 delta = targetDirPos - centerXZ;
+            if (delta.sqrMagnitude < 0.16f)
+            {
+                dirXZ = Vector2.right;
+                maxReach = 0f;
+                return false;
+            }
+
+            dirXZ = delta.normalized;
+            maxReach = Mathf.Max(0f, accumLen);
+            return true;
+        }
+
+        private static void BuildSingleJunctionApronMeshes(
+            Vector3 center3,
+            List<JunctionArmInfo> arms,
+            float baseGroundSkirtDrop,
+            Func<float, float, float> sampleDrapedEdgeWorldY,
+            out Mesh visualMesh,
+            out Mesh colliderMesh)
+        {
+            visualMesh = null;
+            colliderMesh = null;
+
+            Vector2 c2 = new Vector2(center3.x, center3.z);
+            int armCount = arms.Count;
+
+            // Compute curved corner arc for each CCW pair (arms[m], arms[(m+1) % armCount])
+            var cornerArcs = new List<Vector2>[armCount];
+            var cornerStartReachOnA = new float[armCount];
+            var cornerEndReachOnB = new float[armCount];
+
+            for (int m = 0; m < armCount; m++)
+            {
+                JunctionArmInfo armA = arms[m];
+                JunctionArmInfo armB = arms[(m + 1) % armCount];
+
+                Vector2 leftA = new Vector2(-armA.Dir.y, armA.Dir.x);
+                Vector2 rightB = new Vector2(armB.Dir.y, -armB.Dir.x);
+                float deltaRad = armB.Angle - armA.Angle;
+                if (deltaRad <= 0f) deltaRad += Mathf.PI * 2f;
+                float deltaDeg = deltaRad * Mathf.Rad2Deg;
+
+                var arcList = new List<Vector2>(8);
+                if (deltaDeg >= 18f && deltaDeg <= 160f)
+                {
+                    Vector2 p0 = c2 + leftA * armA.HalfW;
+                    Vector2 q0 = c2 + rightB * armB.HalfW;
+                    float denom = armA.Dir.x * armB.Dir.y - armA.Dir.y * armB.Dir.x;
+
+                    if (denom > 0.25f)
+                    {
+                        Vector2 qp = q0 - p0;
+                        float sCorner = (qp.x * armB.Dir.y - qp.y * armB.Dir.x) / denom;
+                        float tCorner = (qp.x * armA.Dir.y - qp.y * armA.Dir.x) / denom;
+
+                        float desiredRadius = Mathf.Clamp(0.45f * Mathf.Max(armA.HalfW, armB.HalfW) + 1.5f, 3.5f, 5.0f);
+                        float tanHalf = Mathf.Max(0.15f, Mathf.Tan(0.5f * deltaRad));
+                        float sTangent = sCorner + desiredRadius / tanHalf;
+                        float tTangent = tCorner + desiredRadius / tanHalf;
+
+                        float maxAllowed = Mathf.Clamp(Mathf.Min(armA.MaxReach * 0.55f, armB.MaxReach * 0.55f), 2.5f, 16.0f);
+                        float rEff = desiredRadius;
+                        if (sTangent > maxAllowed || tTangent > maxAllowed)
+                        {
+                            float maxCorner = Mathf.Max(sCorner, tCorner);
+                            rEff = Mathf.Clamp((maxAllowed - maxCorner) * tanHalf, 1.5f, desiredRadius);
+                            sTangent = sCorner + rEff / tanHalf;
+                            tTangent = tCorner + rEff / tanHalf;
+                        }
+
+                        if (sTangent >= 0.25f && tTangent >= 0.25f && rEff >= 1.5f)
+                        {
+                            Vector2 tangentA = p0 + armA.Dir * sTangent;
+                            Vector2 tangentB = q0 + armB.Dir * tTangent;
+                            Vector2 circleCenter = tangentA + leftA * rEff;
+
+                            float angA = Mathf.Atan2(tangentA.y - circleCenter.y, tangentA.x - circleCenter.x);
+                            float angB = Mathf.Atan2(tangentB.y - circleCenter.y, tangentB.x - circleCenter.x);
+                            float sweep = angB - angA;
+                            while (sweep > 0f) sweep -= Mathf.PI * 2f;
+                            while (sweep < -Mathf.PI * 2f) sweep += Mathf.PI * 2f;
+
+                            if (sweep <= -0.05f && sweep >= -Mathf.PI * 1.05f)
+                            {
+                                const int arcSubdivs = 6;
+                                for (int step = 0; step <= arcSubdivs; step++)
+                                {
+                                    float ang = angA + sweep * (step / (float)arcSubdivs);
+                                    arcList.Add(new Vector2(
+                                        circleCenter.x + Mathf.Cos(ang) * rEff,
+                                        circleCenter.y + Mathf.Sin(ang) * rEff));
+                                }
+                                cornerStartReachOnA[m] = sTangent;
+                                cornerEndReachOnB[m] = tTangent;
+                            }
+                        }
+                    }
+                }
+
+                if (arcList.Count == 0)
+                {
+                    float fallbackA = Mathf.Clamp(armA.MaxReach * 0.35f, 0.8f, 2.2f);
+                    float fallbackB = Mathf.Clamp(armB.MaxReach * 0.35f, 0.8f, 2.2f);
+                    arcList.Add(c2 + armA.Dir * fallbackA + leftA * armA.HalfW);
+                    arcList.Add(c2 + armB.Dir * fallbackB + rightB * armB.HalfW);
+                    cornerStartReachOnA[m] = fallbackA;
+                    cornerEndReachOnB[m] = fallbackB;
+                }
+
+                cornerArcs[m] = arcList;
+            }
+
+            // Assemble ordered CCW perimeter loop around c2: (Arm m mouth -> Corner m arc -> Arm m+1 mouth ...)
+            var perimeter = new List<(Vector2 xz, bool isOuterArcEdge)>(64);
+            for (int m = 0; m < armCount; m++)
+            {
+                int prevCorner = (m - 1 + armCount) % armCount;
+                float mouthReach = Mathf.Clamp(
+                    0.5f * (cornerEndReachOnB[prevCorner] + cornerStartReachOnA[m]),
+                    0.5f, 14f);
+                Vector2 mouthPt = c2 + arms[m].Dir * mouthReach;
+                perimeter.Add((mouthPt, false));
+
+                List<Vector2> arc = cornerArcs[m];
+                for (int k = 0; k < arc.Count; k++)
+                {
+                    bool isCurvedFilletSegment = arc.Count > 2 && k < arc.Count - 1;
+                    perimeter.Add((arc[k], isCurvedFilletSegment));
+                }
+            }
+
+            if (perimeter.Count < 6) return;
+
+            float SampleY(float wx, float wz) =>
+                sampleDrapedEdgeWorldY != null ? sampleDrapedEdgeWorldY(wx, wz) : center3.y;
+
+            Mesh BuildFanApron(float visualOffset, float skirtDrop)
+            {
+                int pCount = perimeter.Count;
+                var verts = new List<Vector3>(pCount * 3);
+                var normals = new List<Vector3>(pCount * 3);
+                var uvs = new List<Vector2>(pCount * 3);
+                var tris = new List<int>(pCount * 9);
+
+                float cy = SampleY(center3.x, center3.z) + visualOffset;
+                verts.Add(new Vector3(center3.x, cy, center3.z));
+                normals.Add(Vector3.up);
+                uvs.Add(new Vector2(center3.x * 0.25f, center3.z * 0.1667f));
+
+                for (int k = 0; k < pCount; k++)
+                {
+                    Vector2 p = perimeter[k].xz;
+                    float py = SampleY(p.x, p.y) + visualOffset;
+                    verts.Add(new Vector3(p.x, py, p.y));
+                    normals.Add(Vector3.up);
+                    uvs.Add(new Vector2(p.x * 0.25f, p.y * 0.1667f));
+                }
+
+                for (int k = 0; k < pCount; k++)
+                {
+                    int next = (k + 1) % pCount;
+                    Vector2 dCur = perimeter[k].xz - c2;
+                    Vector2 dNext = perimeter[next].xz - c2;
+                    float ccwArea = dCur.x * dNext.y - dCur.y * dNext.x;
+                    if (ccwArea > 0.005f)
+                    {
+                        // Unity left-handed (+Y up): (center, pNext, pCur) for CCW perimeter!
+                        tris.Add(0);
+                        tris.Add(1 + next);
+                        tris.Add(1 + k);
+                    }
+                }
+
+                if (tris.Count == 0) return null;
+
+                if (skirtDrop > 0.01f)
+                {
+                    for (int k = 0; k < pCount; k++)
+                    {
+                        if (!perimeter[k].isOuterArcEdge) continue;
+                        int next = (k + 1) % pCount;
+                        Vector2 p0 = perimeter[k].xz;
+                        Vector2 p1 = perimeter[next].xz;
+                        float y0 = verts[1 + k].y;
+                        float y1 = verts[1 + next].y;
+                        Vector2 radial = ((p0 + p1) * 0.5f - c2).normalized;
+                        Vector3 outNorm = radial.sqrMagnitude > 0.0001f ? new Vector3(radial.x, 0f, radial.y) : Vector3.forward;
+
+                        int sIdx = verts.Count;
+                        verts.Add(new Vector3(p0.x, y0, p0.y));
+                        verts.Add(new Vector3(p1.x, y1, p1.y));
+                        verts.Add(new Vector3(p0.x, y0 - skirtDrop, p0.y));
+                        verts.Add(new Vector3(p1.x, y1 - skirtDrop, p1.y));
+
+                        normals.Add(outNorm); normals.Add(outNorm); normals.Add(outNorm); normals.Add(outNorm);
+                        uvs.Add(new Vector2(0f, 0.1f)); uvs.Add(new Vector2(0.1f, 0.1f));
+                        uvs.Add(new Vector2(0f, 0f)); uvs.Add(new Vector2(0.1f, 0f));
+
+                        tris.Add(sIdx);     tris.Add(sIdx + 1); tris.Add(sIdx + 2);
+                        tris.Add(sIdx + 1); tris.Add(sIdx + 3); tris.Add(sIdx + 2);
+                    }
+                }
+
+                var mesh = new Mesh();
+                mesh.SetVertices(verts);
+                mesh.SetNormals(normals);
+                mesh.SetUVs(0, uvs);
+                mesh.SetTriangles(tris, 0);
+                return mesh;
+            }
+
+            // Render -5mm under road surfaces to eliminate Z-fighting while matching exact physical height on collider
+            visualMesh = BuildFanApron(visualOffset: -0.005f, skirtDrop: baseGroundSkirtDrop);
+            colliderMesh = BuildFanApron(visualOffset: 0f, skirtDrop: 0f);
+        }
+
+        private static Dictionary<(int bx, int bz), List<JunctionPadZone>> BuildJunctionZoneBuckets(
+            List<JunctionPadZone> zones)
+        {
+            const float cellSize = 20f;
+            var buckets = new Dictionary<(int bx, int bz), List<JunctionPadZone>>(zones != null ? zones.Count : 0);
+            if (zones == null) return buckets;
+
+            for (int i = 0; i < zones.Count; i++)
+            {
+                JunctionPadZone z = zones[i];
+                int minX = Mathf.FloorToInt((z.Center.x - z.Radius) / cellSize);
+                int maxX = Mathf.FloorToInt((z.Center.x + z.Radius) / cellSize);
+                int minZ = Mathf.FloorToInt((z.Center.z - z.Radius) / cellSize);
+                int maxZ = Mathf.FloorToInt((z.Center.z + z.Radius) / cellSize);
+
+                for (int bz = minZ; bz <= maxZ; bz++)
+                {
+                    for (int bx = minX; bx <= maxX; bx++)
+                    {
+                        var key = (bx, bz);
+                        if (!buckets.TryGetValue(key, out List<JunctionPadZone> list))
+                        {
+                            list = new List<JunctionPadZone>(4);
+                            buckets[key] = list;
+                        }
+                        list.Add(z);
+                    }
+                }
+            }
+            return buckets;
+        }
+
+        private static bool IsInsideJunctionPad(
+            Vector3 probe,
+            int roadLayer,
+            Dictionary<(int bx, int bz), List<JunctionPadZone>> junctionBuckets)
+        {
+            if (junctionBuckets == null || junctionBuckets.Count == 0) return false;
+            const float cellSize = 20f;
+            int bx = Mathf.FloorToInt(probe.x / cellSize);
+            int bz = Mathf.FloorToInt(probe.z / cellSize);
+            if (!junctionBuckets.TryGetValue((bx, bz), out List<JunctionPadZone> list)) return false;
+
+            for (int i = 0; i < list.Count; i++)
+            {
+                JunctionPadZone zone = list[i];
+                if (zone.Layer != roadLayer) continue;
+                float dx = probe.x - zone.Center.x;
+                float dz = probe.z - zone.Center.z;
+                if (dx * dx + dz * dz <= zone.Radius * zone.Radius)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         internal static Mesh BuildCenterDashLinesMesh(
             Vector3[] points,
             float dashWidth,
             float dashLength,
             float gapLength,
-            float verticalOffset)
+            float verticalOffset,
+            Dictionary<(int bx, int bz), List<JunctionPadZone>> junctionBuckets = null,
+            int roadLayer = 0)
         {
             if (points == null || points.Length < 2) return null;
+
+            int count = points.Length;
+            var cumArc = new float[count];
+            for (int i = 1; i < count; i++)
+            {
+                cumArc[i] = cumArc[i - 1] + Vector3.Distance(points[i - 1], points[i]);
+            }
+
+            float totalLen = cumArc[count - 1];
+            if (totalLen < dashLength * 0.6f) return null;
 
             var verts = new List<Vector3>();
             var normals = new List<Vector3>();
@@ -1737,51 +2459,72 @@ namespace Quadradinho.Editor
             float halfW = dashWidth * 0.5f;
             float cycle = dashLength + gapLength;
 
-            for (int i = 0; i < points.Length - 1; i++)
+            float d = 0.5f;
+            int startSeg = 0;
+            while (d + dashLength <= totalLen)
             {
-                Vector3 a = points[i];
-                Vector3 b = points[i + 1];
-                Vector3 delta = b - a;
-                float segLen = delta.magnitude;
-                if (segLen < dashLength * 0.6f) continue;
+                float d0 = d;
+                float d1 = d + dashLength;
+                Vector3 pStart = SamplePointAtArcDistance(points, cumArc, d0, ref startSeg);
+                int tempSeg = startSeg;
+                Vector3 pMid = SamplePointAtArcDistance(points, cumArc, (d0 + d1) * 0.5f, ref tempSeg);
+                Vector3 pEnd = SamplePointAtArcDistance(points, cumArc, d1, ref tempSeg);
 
-                Vector3 dir = delta / segLen;
-                Vector3 flatDir = new Vector3(dir.x, 0f, dir.z);
-                if (flatDir.sqrMagnitude < 0.0001f) continue;
-                flatDir.Normalize();
-                Vector3 right = new Vector3(flatDir.z, 0f, -flatDir.x) * halfW;
-
-                float cursor = 0.5f;
-                while (cursor + dashLength <= segLen)
+                if (!IsInsideJunctionPad(pStart, roadLayer, junctionBuckets) &&
+                    !IsInsideJunctionPad(pMid, roadLayer, junctionBuckets) &&
+                    !IsInsideJunctionPad(pEnd, roadLayer, junctionBuckets))
                 {
-                    Vector3 p0 = a + dir * cursor + new Vector3(0f, verticalOffset, 0f);
-                    Vector3 p1 = a + dir * (cursor + dashLength) + new Vector3(0f, verticalOffset, 0f);
+                    int segIdx = startSeg;
+                    while (segIdx < count - 1 && cumArc[segIdx] < d1 - 0.001f)
+                    {
+                        float sA = cumArc[segIdx];
+                        float sB = cumArc[segIdx + 1];
+                        float segLen = sB - sA;
+                        if (segLen > 0.01f && sB > d0 + 0.001f)
+                        {
+                            float sub0 = Mathf.Max(sA, d0);
+                            float sub1 = Mathf.Min(sB, d1);
+                            if (sub1 - sub0 >= 0.15f)
+                            {
+                                float t0 = (sub0 - sA) / segLen;
+                                float t1 = (sub1 - sA) / segLen;
+                                Vector3 q0 = Vector3.Lerp(points[segIdx], points[segIdx + 1], t0) + new Vector3(0f, verticalOffset, 0f);
+                                Vector3 q1 = Vector3.Lerp(points[segIdx], points[segIdx + 1], t1) + new Vector3(0f, verticalOffset, 0f);
+                                Vector3 flatDir = FlattenDir(points[segIdx + 1] - points[segIdx]);
+                                if (flatDir.sqrMagnitude > 0.0001f)
+                                {
+                                    Vector3 right = new Vector3(flatDir.z, 0f, -flatDir.x) * halfW;
+                                    int idx = verts.Count;
+                                    verts.Add(q0 - right);
+                                    verts.Add(q0 + right);
+                                    verts.Add(q1 - right);
+                                    verts.Add(q1 + right);
 
-                    int idx = verts.Count;
-                    verts.Add(p0 - right);
-                    verts.Add(p0 + right);
-                    verts.Add(p1 - right);
-                    verts.Add(p1 + right);
+                                    normals.Add(Vector3.up);
+                                    normals.Add(Vector3.up);
+                                    normals.Add(Vector3.up);
+                                    normals.Add(Vector3.up);
 
-                    normals.Add(Vector3.up);
-                    normals.Add(Vector3.up);
-                    normals.Add(Vector3.up);
-                    normals.Add(Vector3.up);
+                                    uvs.Add(new Vector2(0f, 0f));
+                                    uvs.Add(new Vector2(1f, 0f));
+                                    uvs.Add(new Vector2(0f, 1f));
+                                    uvs.Add(new Vector2(1f, 1f));
 
-                    uvs.Add(new Vector2(0f, 0f));
-                    uvs.Add(new Vector2(1f, 0f));
-                    uvs.Add(new Vector2(0f, 1f));
-                    uvs.Add(new Vector2(1f, 1f));
-
-                    tris.Add(idx);
-                    tris.Add(idx + 2);
-                    tris.Add(idx + 1);
-                    tris.Add(idx + 1);
-                    tris.Add(idx + 2);
-                    tris.Add(idx + 3);
-
-                    cursor += cycle;
+                                    tris.Add(idx);
+                                    tris.Add(idx + 2);
+                                    tris.Add(idx + 1);
+                                    tris.Add(idx + 1);
+                                    tris.Add(idx + 2);
+                                    tris.Add(idx + 3);
+                                }
+                            }
+                        }
+                        if (cumArc[segIdx + 1] >= d1 - 0.001f) break;
+                        segIdx++;
+                    }
                 }
+
+                d += cycle;
             }
 
             if (verts.Count == 0) return null;
@@ -1792,6 +2535,24 @@ namespace Quadradinho.Editor
             mesh.SetUVs(0, uvs);
             mesh.SetTriangles(tris, 0);
             return mesh;
+        }
+
+        private static Vector3 SamplePointAtArcDistance(
+            Vector3[] points,
+            float[] cumArc,
+            float targetArc,
+            ref int segHint)
+        {
+            int count = points.Length;
+            while (segHint < count - 2 && cumArc[segHint + 1] < targetArc)
+            {
+                segHint++;
+            }
+            float s0 = cumArc[segHint];
+            float s1 = cumArc[segHint + 1];
+            float segLen = s1 - s0;
+            float t = segLen > 0.0001f ? Mathf.Clamp01((targetArc - s0) / segLen) : 0f;
+            return Vector3.Lerp(points[segHint], points[segHint + 1], t);
         }
 
         internal static Vector3 ComputeMiterRight(Vector3[] points, int index, float halfWidth)
@@ -2452,8 +3213,11 @@ namespace Quadradinho.Editor
             return dirLight;
         }
 
+        private const string FacadeAtlasTexturePath = "Assets/_Project/Data/Maps/Tex_Luanda_FacadeAtlas.png";
+
         private static MaterialsBundle LoadMaterials()
         {
+            Texture2D facadeAtlas = EnsureBuildingFacadeAtlasTexture();
             return new MaterialsBundle
             {
                 Asphalt = LoadRequiredMaterial("Assets/_Project/Materials/Mat_Luanda_Asphalt.mat"),
@@ -2468,6 +3232,7 @@ namespace Quadradinho.Editor
                 FoliageGreen = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_FoliageGreen.mat", ParseHex("#2F6D3B"), 0f, 0.15f),
                 FoliageGold = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_FoliageGold.mat", ParseHex("#C89B2B"), 0f, 0.15f),
                 LandmarkTerracotta = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_LandmarkRed.mat", ParseHex("#9E4735"), 0.04f, 0.24f),
+                GlassBlue = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_GlassBlue.mat", ParseHex("#2B6A94"), 0.65f, 0.86f),
                 CandongueiroBlue = LoadRequiredMaterial("Assets/_Project/Materials/Mat_Hiace_CandongueiroBlue.mat"),
                 BodyWhite = LoadRequiredMaterial("Assets/_Project/Materials/Mat_Hiace_BodyWhite.mat"),
                 RivalSilver = LoadRequiredMaterial("Assets/_Project/Materials/Mat_Rival_HyundaiSilver.mat"),
@@ -2475,9 +3240,141 @@ namespace Quadradinho.Editor
                 DarkTrim = LoadRequiredMaterial("Assets/_Project/Materials/Mat_Hiace_DarkTrim.mat"),
                 BeaconWaiting = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_BeaconWaiting.mat", ParseHex("#F59E0B"), 0.1f, 0.7f, emission: new Color(1.4f, 0.9f, 0.12f)),
                 BeaconActive = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_BeaconActive.mat", ParseHex("#10B981"), 0.1f, 0.7f, emission: new Color(0.15f, 1.45f, 0.85f)),
-                BuildingWarm = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_BuildingWarm.mat", new Color(0.76f, 0.63f, 0.49f), 0f, 0.25f),
-                BuildingConcrete = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_BuildingConcrete.mat", new Color(0.56f, 0.59f, 0.63f), 0.05f, 0.35f)
+                BuildingWarm = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_BuildingWarm.mat", new Color(0.84f, 0.71f, 0.56f), 0f, 0.22f, baseMap: facadeAtlas),
+                BuildingConcrete = EnsureUrpMaterial("Assets/_Project/Materials/Mat_Luanda_BuildingConcrete.mat", new Color(0.68f, 0.71f, 0.75f), 0.04f, 0.30f, baseMap: facadeAtlas)
             };
+        }
+
+        private static Texture2D EnsureBuildingFacadeAtlasTexture()
+        {
+            const int size = 512;
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, mipChain: true);
+            var pixels = new Color32[size * size];
+
+            Color32 plasterBase = new Color32(236, 233, 228, 255);
+            Color32 plasterShadow = new Color32(204, 200, 194, 255);
+            Color32 stonePlinth = new Color32(158, 154, 148, 255);
+            Color32 glassPane = new Color32(62, 82, 104, 255);
+            Color32 glassSky = new Color32(114, 142, 170, 255);
+            Color32 shopGlass = new Color32(46, 56, 68, 255);
+            Color32 shopWarm = new Color32(182, 152, 118, 255);
+            Color32 ledgeLight = new Color32(246, 244, 240, 255);
+            Color32 balconyRail = new Color32(84, 86, 90, 255);
+            Color32 roofSlab = new Color32(196, 193, 188, 255);
+
+            var rng = new System.Random(1961);
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    int grain = rng.Next(-4, 5);
+                    if (y >= 468)
+                    {
+                        pixels[y * size + x] = new Color32(
+                            (byte)Mathf.Clamp(roofSlab.r + grain, 0, 255),
+                            (byte)Mathf.Clamp(roofSlab.g + grain, 0, 255),
+                            (byte)Mathf.Clamp(roofSlab.b + grain, 0, 255),
+                            255);
+                        continue;
+                    }
+
+                    byte r = (byte)Mathf.Clamp(plasterBase.r + grain, 0, 255);
+                    byte g = (byte)Mathf.Clamp(plasterBase.g + grain, 0, 255);
+                    byte b = (byte)Mathf.Clamp(plasterBase.b + grain, 0, 255);
+                    Color32 col = new Color32(r, g, b, 255);
+
+                    int bayX = x % 128; // 4 architectural bays across 512px
+                    if (y < 118)
+                    {
+                        // Ground-floor commercial facade (lojas + arcades)
+                        if (y < 14)
+                        {
+                            col = stonePlinth;
+                        }
+                        else if (y >= 106)
+                        {
+                            col = (y >= 112) ? ledgeLight : plasterShadow;
+                        }
+                        else if (bayX >= 14 && bayX < 114 && y >= 16 && y < 94)
+                        {
+                            if (y >= 82)
+                            {
+                                // Commercial awning / Fascia sign band
+                                col = ((x / 128) % 2 == 0) ? shopWarm : plasterShadow;
+                            }
+                            else if (bayX >= 60 && bayX <= 67)
+                            {
+                                col = ledgeLight; // Center storefront door mullion
+                            }
+                            else
+                            {
+                                bool isHighlight = (bayX + y) % 34 < 8 && y > 46;
+                                col = isHighlight ? glassSky : shopGlass;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        // Upper stories (118..468 -> 4 stories of 87px, repeating smoothly upward via V tiling)
+                        int floorLocalY = (y - 118) % 87;
+                        if (floorLocalY < 10)
+                        {
+                            col = plasterShadow; // Floor slab under-shadow
+                        }
+                        else if (floorLocalY < 16)
+                        {
+                            col = ledgeLight; // Concrete balcony slab lip (varanda)
+                        }
+                        else if (floorLocalY < 32 && bayX >= 16 && bayX < 112)
+                        {
+                            // Balcony railing vertical pickets over shadowed recess
+                            col = (bayX % 8 < 3 || floorLocalY >= 29) ? balconyRail : plasterShadow;
+                        }
+                        else if (floorLocalY >= 32 && floorLocalY < 74 && bayX >= 22 && bayX < 106)
+                        {
+                            // Twin recessed windows with center vertical frame
+                            if (bayX >= 61 && bayX <= 66)
+                            {
+                                col = ledgeLight;
+                            }
+                            else if (floorLocalY >= 70)
+                            {
+                                col = plasterShadow; // Window lintel shadow
+                            }
+                            else
+                            {
+                                bool diagGlint = ((bayX - y) & 31) < 7;
+                                col = diagGlint ? glassSky : glassPane;
+                            }
+                        }
+                        else if (bayX < 4 || bayX >= 124)
+                        {
+                            col = plasterShadow; // Subtle vertical pilaster seam
+                        }
+                    }
+
+                    pixels[y * size + x] = col;
+                }
+            }
+
+            tex.SetPixels32(pixels);
+            tex.Apply();
+
+            string fullPngPath = ResolveProjectPath(FacadeAtlasTexturePath);
+            Directory.CreateDirectory(Path.GetDirectoryName(fullPngPath) ?? string.Empty);
+            File.WriteAllBytes(fullPngPath, tex.EncodeToPNG());
+            UnityEngine.Object.DestroyImmediate(tex);
+
+            AssetDatabase.ImportAsset(FacadeAtlasTexturePath, ImportAssetOptions.ForceUpdate);
+            if (AssetImporter.GetAtPath(FacadeAtlasTexturePath) is TextureImporter importer)
+            {
+                importer.sRGBTexture = true;
+                importer.wrapMode = TextureWrapMode.Repeat;
+                importer.filterMode = FilterMode.Bilinear;
+                importer.SaveAndReimport();
+            }
+
+            return AssetDatabase.LoadAssetAtPath<Texture2D>(FacadeAtlasTexturePath);
         }
 
         private static Color ParseHex(string hex)
@@ -2495,7 +3392,13 @@ namespace Quadradinho.Editor
             return mat;
         }
 
-        private static Material EnsureUrpMaterial(string path, Color baseColor, float metallic, float smoothness, Color? emission = null)
+        private static Material EnsureUrpMaterial(
+            string path,
+            Color baseColor,
+            float metallic,
+            float smoothness,
+            Color? emission = null,
+            Texture2D baseMap = null)
         {
             Shader urpLit = Shader.Find("Universal Render Pipeline/Lit");
             var mat = AssetDatabase.LoadAssetAtPath<Material>(path);
@@ -2505,6 +3408,8 @@ namespace Quadradinho.Editor
                 AssetDatabase.CreateAsset(mat, path);
             }
             if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", baseColor);
+            if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", baseMap);
+            if (mat.HasProperty("_MainTex")) mat.SetTexture("_MainTex", baseMap);
             if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", metallic);
             if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", smoothness);
             if (emission.HasValue && mat.HasProperty("_EmissionColor"))
