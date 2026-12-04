@@ -8,24 +8,27 @@ namespace Quadradinho.Editor
 {
     /// <summary>
     /// Handles Step A vertical geometry & topological sanitization for Luanda's road network:
-    /// 1. Sanitizes fragmented OSM micro-segments (< 25m bridge/tunnel chains) & unsafe tunnels (< 40m
-    ///    approach ramps) back to level ground streets so zero blocked 1.8m bridges or craters spawn.
-    /// 2. Unifies Shared Junction Nodes keyed by <c>(round(X*2), round(Z*2), layer)</c> onto one consensual Y
-    ///    with <= 8% max gradient smoothing (zero physical junction steps in MeshCollider).
-    /// 3. Enforces >= 6.0m vertical clearance & >= 35m (<= 8%) ramps for genuine viaducts (>= 25m) and extrudes
-    ///    seamless mitered concrete decks, outer parapets, piers, and tunnel structures.
+    /// 1. Supports optional toggling of grade-separated structures (<c>enableGradeSeparatedStructures</c>, default false).
+    /// 2. Sanitizes fragmented OSM micro-segments (< 25m) or ramps lacking >= 35m collinear clearance without junctions (< 35 deg).
+    /// 3. Directly fuses structure portal endpoints (within <= 0.65m) onto ground access vertices to prevent portal steps,
+    ///    unifies shared junctions keyed by <c>(round(X*2), round(Z*2), layer)</c>, and runs 80 grade-clamp passes (<= 8%).
     /// </summary>
     internal static class LuandaRoadReliefSolverAndStructures
     {
-        public const float DefaultMaxRoadGrade = 0.08f;
+        public const float DefaultMaxRoadGrade = 0.075f;
 
         private const float MinStructureChainLengthMeters = 25.0f;
         private const float MinViaductClearanceMeters = 6.0f;
-        private const float MinViaductRampLengthMeters = 35.0f;
+        private const float MinCollinearFreeRampMeters = 35.0f;
         private const float MinTunnelBothSidesRampMeters = 40.0f;
+        private const float MaxCollinearRampAngleDeg = 35.0f;
+        private const float PortalMergeDistanceMeters = 0.65f;
+        private const float SpatialMergeDistanceMeters = 0.75f;
+        private const float TJunctionSnapDistanceMeters = 2.5f;
+        private const float MinJunctionPadRadiusMeters = 8.5f;
         private const float TunnelDepthMeters = 4.2f;
 
-        private const float NormalSegmentMaxLengthMeters = 10.0f;
+        private const float NormalSegmentMaxLengthMeters = 6.0f;
         private const float StructureSegmentMaxLengthMeters = 4.5f;
 
         private const float ViaductDeckThicknessMeters = 0.72f;
@@ -41,13 +44,15 @@ namespace Quadradinho.Editor
             public readonly float Length2D;
             public readonly bool IsBridge;
             public readonly bool IsTunnel;
+            public readonly bool IsRigid;
 
-            public GraphEdge(int toVertex, float length2D, bool isBridge, bool isTunnel)
+            public GraphEdge(int toVertex, float length2D, bool isBridge, bool isTunnel, bool isRigid = false)
             {
                 ToVertex = toVertex;
                 Length2D = length2D;
                 IsBridge = isBridge;
                 IsTunnel = isTunnel;
+                IsRigid = isRigid;
             }
         }
 
@@ -94,26 +99,73 @@ namespace Quadradinho.Editor
 
         public readonly struct SanitizationSummary
         {
+            public readonly int RawBridgeWays;
+            public readonly int RawTunnelWays;
+            public readonly int QualifiedStrictWays;
             public readonly int RealViaductsKept;
             public readonly int RealTunnelsKept;
             public readonly int MicroBridgesLeveled;
             public readonly int MicroTunnelsLeveled;
-            public readonly int UnsafeTunnelsLeveled;
+            public readonly int UnsafeApproachLeveled;
+            public readonly int FlattenedJunctionPadCount;
+            public readonly int JunctionPadVerticesCount;
+            public readonly int MergedVerticesCount;
+            public readonly int RigidTJunctionLinksCount;
+            public readonly float MaxRoadPreCarveDeviationMeters;
 
-            public int TotalLeveledToSurface => MicroBridgesLeveled + MicroTunnelsLeveled + UnsafeTunnelsLeveled;
+            public int TotalLeveledToSurface => MicroBridgesLeveled + MicroTunnelsLeveled + UnsafeApproachLeveled;
 
             public SanitizationSummary(
+                int rawBridgeWays,
+                int rawTunnelWays,
+                int qualifiedStrictWays,
                 int realViaductsKept,
                 int realTunnelsKept,
                 int microBridgesLeveled,
                 int microTunnelsLeveled,
-                int unsafeTunnelsLeveled)
+                int unsafeApproachLeveled,
+                int flattenedJunctionPadCount = 0,
+                int junctionPadVerticesCount = 0,
+                int mergedVerticesCount = 0,
+                int rigidTJunctionLinksCount = 0,
+                float maxRoadPreCarveDeviationMeters = 0f)
             {
+                RawBridgeWays = rawBridgeWays;
+                RawTunnelWays = rawTunnelWays;
+                QualifiedStrictWays = qualifiedStrictWays;
                 RealViaductsKept = realViaductsKept;
                 RealTunnelsKept = realTunnelsKept;
                 MicroBridgesLeveled = microBridgesLeveled;
                 MicroTunnelsLeveled = microTunnelsLeveled;
-                UnsafeTunnelsLeveled = unsafeTunnelsLeveled;
+                UnsafeApproachLeveled = unsafeApproachLeveled;
+                FlattenedJunctionPadCount = flattenedJunctionPadCount;
+                JunctionPadVerticesCount = junctionPadVerticesCount;
+                MergedVerticesCount = mergedVerticesCount;
+                RigidTJunctionLinksCount = rigidTJunctionLinksCount;
+                MaxRoadPreCarveDeviationMeters = maxRoadPreCarveDeviationMeters;
+            }
+
+            public SanitizationSummary WithReliefMetrics(
+                int flattenedJunctionPadCount,
+                int junctionPadVerticesCount,
+                int mergedVerticesCount,
+                int rigidTJunctionLinksCount,
+                float maxRoadPreCarveDeviationMeters)
+            {
+                return new SanitizationSummary(
+                    RawBridgeWays,
+                    RawTunnelWays,
+                    QualifiedStrictWays,
+                    RealViaductsKept,
+                    RealTunnelsKept,
+                    MicroBridgesLeveled,
+                    MicroTunnelsLeveled,
+                    UnsafeApproachLeveled,
+                    flattenedJunctionPadCount,
+                    junctionPadVerticesCount,
+                    mergedVerticesCount,
+                    rigidTJunctionLinksCount,
+                    maxRoadPreCarveDeviationMeters);
             }
         }
 
@@ -136,16 +188,51 @@ namespace Quadradinho.Editor
         public static SanitizationSummary SolveRoadElevations(
             List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
             LuandaCoastlineAndHorizonBuilder.TerrainHeightContext terrainCtx,
-            float maxRoadGrade)
+            float maxRoadGrade,
+            LuandaGeoJsonRoadImporter.MapReliefMode reliefMode = LuandaGeoJsonRoadImporter.MapReliefMode.FlatBase)
         {
             if (roads == null || roads.Count == 0 || terrainCtx == null)
             {
                 return default;
             }
 
+            if (reliefMode == LuandaGeoJsonRoadImporter.MapReliefMode.FlatBase)
+            {
+                // Degrau 1 (FlatBase): subdivide uniformly at 6.0m, level all bridges/tunnels to layer=0,
+                // and enforce exact Y = 0.00f across all road nodes, ground samples, and structure offsets.
+                for (int r = 0; r < roads.Count; r++)
+                {
+                    roads[r].Points = SubdividePolyline(roads[r].Points, NormalSegmentMaxLengthMeters);
+                }
+
+                SanitizationSummary flatSummary = SanitizeStructures(roads, enableGradeSeparatedStructures: false);
+
+                for (int r = 0; r < roads.Count; r++)
+                {
+                    var road = roads[r];
+                    Vector3[] pts = road.Points;
+                    int count = pts.Length;
+                    road.SurfaceGroundYs = new float[count];
+                    road.StructureOffsets = new float[count];
+                    road.BaseY = 0f;
+                    for (int i = 0; i < count; i++)
+                    {
+                        pts[i].y = 0f;
+                    }
+                }
+
+                return flatSummary;
+            }
+
+            if (reliefMode == LuandaGeoJsonRoadImporter.MapReliefMode.SmoothRelief)
+            {
+                return SolveSmoothRelief(roads, terrainCtx, Mathf.Clamp(maxRoadGrade, 0.03f, 0.25f));
+            }
+
+            bool enableGradeSeparatedStructures = reliefMode == LuandaGeoJsonRoadImporter.MapReliefMode.ReliefWithStructures;
             float clampedGrade = Mathf.Clamp(maxRoadGrade, 0.03f, 0.25f);
 
-            // 1. Subdivide polylines prior to sanitization & chain measurements
+            // 1. Subdivide polylines (6.0m normal streets, 4.5m special structures)
             for (int r = 0; r < roads.Count; r++)
             {
                 var road = roads[r];
@@ -154,16 +241,19 @@ namespace Quadradinho.Editor
                 road.Points = SubdividePolyline(road.Points, maxStep);
             }
 
-            // 2. Sanitize fragmented OSM micro-segments (< 25m) & tunnels lacking 40m ramps on both sides
-            SanitizationSummary summary = SanitizeStructures(roads);
+            // 2. Sanitize micro-segments (< 25m) & approaches without 35m collinear clearance,
+            //    or flatten all bridges/tunnels when enableGradeSeparatedStructures is false.
+            SanitizationSummary summary = SanitizeStructures(roads, enableGradeSeparatedStructures);
 
-            // 3. Build Shared Junction Node graph keyed by (round(X*2), round(Z*2), layer)
+            // 3. Build unified graph keyed by (round(X*2), round(Z*2), layer) AND directly merge
+            //    structure portal endpoints (within <= 0.65m) onto layer==0 ground vertices.
             var sharedKeyToVertex = new Dictionary<GraphNodeKey, int>(4096);
             var vertPosXZ = new List<Vector2>(16384);
             var vertAdj = new List<List<GraphEdge>>(16384);
+            var groundVertexIds = new List<int>(16384);
             var roadVertexIndices = new int[roads.Count][];
 
-            int GetOrAddVertex(Vector3 pt, int layer)
+            int GetOrAddVertex(Vector3 pt, int layer, bool recordAsGround)
             {
                 var key = new GraphNodeKey(pt, layer);
                 if (sharedKeyToVertex.TryGetValue(key, out int existing))
@@ -174,42 +264,104 @@ namespace Quadradinho.Editor
                 sharedKeyToVertex[key] = idx;
                 vertPosXZ.Add(new Vector2(pt.x, pt.z));
                 vertAdj.Add(new List<GraphEdge>(4));
+                if (recordAsGround)
+                {
+                    groundVertexIds.Add(idx);
+                }
                 return idx;
             }
 
+            // 3A. Register all layer==0 ground roads first
+            for (int r = 0; r < roads.Count; r++)
+            {
+                var road = roads[r];
+                int layer = ResolveEffectiveLayer(road);
+                if (layer != 0) continue;
+
+                int count = road.Points.Length;
+                var indices = new int[count];
+                for (int i = 0; i < count; i++)
+                {
+                    indices[i] = GetOrAddVertex(road.Points[i], 0, recordAsGround: true);
+                }
+                roadVertexIndices[r] = indices;
+            }
+
+            // 3B. Collect kept structure portal keys (degree 1 endpoints inside bridge/tunnel chains)
+            HashSet<SpatialNodeKey2D> keptBridgePortals = CollectChainPortalNodes(roads, forBridges: true);
+            HashSet<SpatialNodeKey2D> keptTunnelPortals = CollectChainPortalNodes(roads, forBridges: false);
+
+            // 3C. Register structure roads (layer != 0), directly fusing portal endpoints onto nearest ground vertex (<= 0.65m)
+            for (int r = 0; r < roads.Count; r++)
+            {
+                var road = roads[r];
+                int layer = ResolveEffectiveLayer(road);
+                if (layer == 0) continue;
+
+                bool isBr = road.IsBridge || road.Layer > 0;
+                HashSet<SpatialNodeKey2D> portals = isBr ? keptBridgePortals : keptTunnelPortals;
+
+                int count = road.Points.Length;
+                var indices = new int[count];
+                for (int i = 0; i < count; i++)
+                {
+                    bool isEndpoint = (i == 0 || i == count - 1) && portals.Contains(new SpatialNodeKey2D(road.Points[i]));
+                    if (isEndpoint && TryFindNearestGroundVertex(road.Points[i], vertPosXZ, groundVertexIds, PortalMergeDistanceMeters, out int mergedGroundIdx))
+                    {
+                        indices[i] = mergedGroundIdx;
+                    }
+                    else
+                    {
+                        indices[i] = GetOrAddVertex(road.Points[i], layer, recordAsGround: false);
+                    }
+                }
+                roadVertexIndices[r] = indices;
+            }
+
+            // 3D. Build adjacency & unique edge list after all vertex IDs are resolved (including merged portals)
             var edgesU = new List<int>(16384);
             var edgesV = new List<int>(16384);
             var edgesLen = new List<float>(16384);
+            var pairToEdgeIdx = new Dictionary<(int a, int b), int>(16384);
 
             for (int r = 0; r < roads.Count; r++)
             {
                 var road = roads[r];
                 bool isBr = road.IsBridge || road.Layer > 0;
                 bool isTn = road.IsTunnel || road.Layer < 0;
-                int layer = ResolveEffectiveLayer(road);
-                int count = road.Points.Length;
-                var indices = new int[count];
+                int[] indices = roadVertexIndices[r];
 
-                for (int i = 0; i < count; i++)
-                {
-                    indices[i] = GetOrAddVertex(road.Points[i], layer);
-                }
-                roadVertexIndices[r] = indices;
-
-                for (int i = 0; i < count - 1; i++)
+                for (int i = 0; i < indices.Length - 1; i++)
                 {
                     int u = indices[i];
                     int v = indices[i + 1];
                     if (u == v) continue;
 
-                    float d = Vector2.Distance(vertPosXZ[u], vertPosXZ[v]);
+                    float dCell = Vector2.Distance(vertPosXZ[u], vertPosXZ[v]);
+                    float dReal = Vector2.Distance(
+                        new Vector2(road.Points[i].x, road.Points[i].z),
+                        new Vector2(road.Points[i + 1].x, road.Points[i + 1].z));
+                    float d = Mathf.Min(dCell, dReal);
                     if (d < 0.01f) continue;
 
                     vertAdj[u].Add(new GraphEdge(v, d, isBr, isTn));
                     vertAdj[v].Add(new GraphEdge(u, d, isBr, isTn));
-                    edgesU.Add(u);
-                    edgesV.Add(v);
-                    edgesLen.Add(d);
+
+                    var pairKey = u < v ? (u, v) : (v, u);
+                    if (pairToEdgeIdx.TryGetValue(pairKey, out int existingEdgeIdx))
+                    {
+                        if (d < edgesLen[existingEdgeIdx])
+                        {
+                            edgesLen[existingEdgeIdx] = d;
+                        }
+                    }
+                    else
+                    {
+                        pairToEdgeIdx[pairKey] = edgesLen.Count;
+                        edgesU.Add(u);
+                        edgesV.Add(v);
+                        edgesLen.Add(d);
+                    }
                 }
             }
 
@@ -223,45 +375,48 @@ namespace Quadradinho.Editor
                 solvedGroundY[v] = gy;
             }
 
-            // 4. Multi-pass graph smoothing + strict 8% grade clamp across all road edges
+            // 4. Relief smoothing (passes 0..15 with raw ground anchor) followed by
+            //    pure 80-pass grade-clamp relaxation (ZERO pull-back after pass 15!) for strict <= maxRoadGrade convergence.
             var nextY = new float[vCount];
-            const int totalPasses = 32;
-            for (int pass = 0; pass < totalPasses; pass++)
+            const int smoothingPasses = 16;
+            for (int pass = 0; pass < smoothingPasses; pass++)
             {
-                bool enableSmoothing = pass < 16;
-                if (enableSmoothing)
+                for (int v = 0; v < vCount; v++)
                 {
-                    for (int v = 0; v < vCount; v++)
+                    List<GraphEdge> neighbors = vertAdj[v];
+                    if (neighbors.Count == 0)
                     {
-                        List<GraphEdge> neighbors = vertAdj[v];
-                        if (neighbors.Count == 0)
-                        {
-                            nextY[v] = solvedGroundY[v];
-                            continue;
-                        }
-
-                        float weightedSum = 0f;
-                        float weightSum = 0f;
-                        for (int k = 0; k < neighbors.Count; k++)
-                        {
-                            float w = 1f / Mathf.Max(1.0f, neighbors[k].Length2D);
-                            weightedSum += solvedGroundY[neighbors[k].ToVertex] * w;
-                            weightSum += w;
-                        }
-
-                        float neighborAvg = weightedSum / weightSum;
-                        float target = Mathf.Lerp(neighborAvg, rawGroundY[v], 0.25f);
-                        nextY[v] = Mathf.Lerp(solvedGroundY[v], target, 0.45f);
+                        nextY[v] = solvedGroundY[v];
+                        continue;
                     }
 
-                    for (int v = 0; v < vCount; v++)
+                    float weightedSum = 0f;
+                    float weightSum = 0f;
+                    for (int k = 0; k < neighbors.Count; k++)
                     {
-                        solvedGroundY[v] = nextY[v];
+                        float w = 1f / Mathf.Max(1.0f, neighbors[k].Length2D);
+                        weightedSum += solvedGroundY[neighbors[k].ToVertex] * w;
+                        weightSum += w;
                     }
+
+                    float neighborAvg = weightedSum / weightSum;
+                    float target = Mathf.Lerp(neighborAvg, rawGroundY[v], 0.25f);
+                    nextY[v] = Mathf.Lerp(solvedGroundY[v], target, 0.45f);
                 }
 
+                for (int v = 0; v < vCount; v++)
+                {
+                    solvedGroundY[v] = nextY[v];
+                }
+            }
+
+            const int minGradeClampPasses = 80;
+            const int maxGradeClampPasses = 400;
+            int eCount = edgesU.Count;
+            for (int pass = 0; pass < maxGradeClampPasses; pass++)
+            {
                 bool reverse = (pass % 2) == 1;
-                int eCount = edgesU.Count;
+                float maxPassExcess = 0f;
                 for (int idx = 0; idx < eCount; idx++)
                 {
                     int e = reverse ? (eCount - 1 - idx) : idx;
@@ -269,32 +424,39 @@ namespace Quadradinho.Editor
                     int v = edgesV[e];
                     float maxDy = clampedGrade * edgesLen[e];
                     float dy = solvedGroundY[v] - solvedGroundY[u];
+                    float excessTotal = Mathf.Abs(dy) - maxDy;
 
-                    if (Mathf.Abs(dy) > maxDy)
+                    if (excessTotal > 0f)
                     {
-                        float excess = (Mathf.Abs(dy) - maxDy) * 0.5f;
+                        if (excessTotal > maxPassExcess)
+                        {
+                            maxPassExcess = excessTotal;
+                        }
+
+                        float halfExcess = excessTotal * 0.5f;
                         float sign = dy >= 0f ? 1f : -1f;
-                        solvedGroundY[u] += sign * excess;
-                        solvedGroundY[v] -= sign * excess;
+                        solvedGroundY[u] += sign * halfExcess;
+                        solvedGroundY[v] -= sign * halfExcess;
                     }
                 }
 
-                if (pass >= 16 && pass < 24)
+                if (pass + 1 >= minGradeClampPasses && maxPassExcess <= 0.0002f)
                 {
-                    for (int v = 0; v < vCount; v++)
-                    {
-                        solvedGroundY[v] = Mathf.Lerp(solvedGroundY[v], rawGroundY[v], 0.04f);
-                    }
+                    break;
                 }
             }
 
-            // 5. Compute eased offsets ONLY for validated real viaducts (>=25m, >=6m clearance, >=35m/8% ramps)
-            //    and validated real tunnels (>=25m, >=40m approaches both sides).
-            ComputeValidatedStructureOffsets(
-                roads, roadVertexIndices, vertAdj, vCount, solvedGroundY, clampedGrade,
-                out float[] bridgeOffsetAtVertex, out float[] tunnelOffsetAtVertex);
+            // 5. Compute eased collinear offsets ONLY if enableGradeSeparatedStructures is true and chains survived
+            var bridgeOffsetAtVertex = new float[vCount];
+            var tunnelOffsetAtVertex = new float[vCount];
+            if (enableGradeSeparatedStructures && (summary.RealViaductsKept > 0 || summary.RealTunnelsKept > 0))
+            {
+                ComputeValidatedStructureOffsets(
+                    roads, roadVertexIndices, vertPosXZ, vertAdj, vCount, solvedGroundY, clampedGrade,
+                    out bridgeOffsetAtVertex, out tunnelOffsetAtVertex);
+            }
 
-            // 6. Write consensual shared node height onto every point (zero physical hierarchy steps at junctions)
+            // 6. Write consensual shared vertex height (0 physical step at junctions & merged portals!)
             var consensualYByKey = new Dictionary<GraphNodeKey, (float sumY, int count)>(vCount);
             for (int r = 0; r < roads.Count; r++)
             {
@@ -334,7 +496,7 @@ namespace Quadradinho.Editor
                 }
             }
 
-            // Second unification sweep enforcing exact consensual Y across all roads touching each (round(X*2), round(Z*2), layer) node
+            // Second consensual junction sweep enforcing exact Y equality across same-(round(X*2), round(Z*2), layer) nodes
             for (int r = 0; r < roads.Count; r++)
             {
                 var road = roads[r];
@@ -352,55 +514,749 @@ namespace Quadradinho.Editor
             return summary;
         }
 
-        private static int ResolveEffectiveLayer(LuandaGeoJsonRoadImporter.RoadFeatureData road)
+        private static SanitizationSummary SolveSmoothRelief(
+            List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
+            LuandaCoastlineAndHorizonBuilder.TerrainHeightContext terrainCtx,
+            float clampedGrade)
+        {
+            // 1. Subdivide all roads uniformly at 6.0m and level all bridge/tunnel/layer tags to layer = 0
+            for (int r = 0; r < roads.Count; r++)
+            {
+                roads[r].Points = SubdividePolyline(roads[r].Points, NormalSegmentMaxLengthMeters);
+            }
+
+            SanitizationSummary summary = SanitizeStructures(roads, enableGradeSeparatedStructures: false);
+
+            // 2. Real 3x3 spatial merge (<= 0.75m) avoiding cell-boundary rounding misses
+            var cellBuckets = new Dictionary<(int cx, int cz), List<int>>(4096);
+            var vertPosXZ = new List<Vector2>(16384);
+            var vertAdj = new List<List<GraphEdge>>(16384);
+            var vertMaxHalfWidth = new List<float>(16384);
+            var roadVertexIndices = new int[roads.Count][];
+            int mergedVerticesCount = 0;
+            float mergeSq = SpatialMergeDistanceMeters * SpatialMergeDistanceMeters;
+
+            int GetOrAddSpatialVertex(Vector3 pt, float halfW)
+            {
+                var p2 = new Vector2(pt.x, pt.z);
+                int cx = Mathf.FloorToInt(pt.x);
+                int cz = Mathf.FloorToInt(pt.z);
+                int bestIdx = -1;
+                float bestSq = mergeSq;
+
+                for (int dz = -1; dz <= 1; dz++)
+                {
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        if (!cellBuckets.TryGetValue((cx + dx, cz + dz), out List<int> list))
+                        {
+                            continue;
+                        }
+                        for (int k = 0; k < list.Count; k++)
+                        {
+                            int cand = list[k];
+                            float dSq = (vertPosXZ[cand] - p2).sqrMagnitude;
+                            if (dSq <= bestSq)
+                            {
+                                bestSq = dSq;
+                                bestIdx = cand;
+                            }
+                        }
+                    }
+                }
+
+                if (bestIdx >= 0)
+                {
+                    if (halfW > vertMaxHalfWidth[bestIdx])
+                    {
+                        vertMaxHalfWidth[bestIdx] = halfW;
+                    }
+                    mergedVerticesCount++;
+                    return bestIdx;
+                }
+
+                int idx = vertPosXZ.Count;
+                vertPosXZ.Add(p2);
+                vertAdj.Add(new List<GraphEdge>(4));
+                vertMaxHalfWidth.Add(halfW);
+                var cellKey = (cx, cz);
+                if (!cellBuckets.TryGetValue(cellKey, out List<int> bucket))
+                {
+                    bucket = new List<int>(4);
+                    cellBuckets[cellKey] = bucket;
+                }
+                bucket.Add(idx);
+                return idx;
+            }
+
+            for (int r = 0; r < roads.Count; r++)
+            {
+                var road = roads[r];
+                float halfW = road.WidthMeters * 0.5f;
+                int count = road.Points.Length;
+                var indices = new int[count];
+                for (int i = 0; i < count; i++)
+                {
+                    indices[i] = GetOrAddSpatialVertex(road.Points[i], halfW);
+                }
+                roadVertexIndices[r] = indices;
+            }
+
+            // 3. Build deduplicated undirected edges so vertAdj[v].Count is exact topological degree
+            var edgesU = new List<int>(16384);
+            var edgesV = new List<int>(16384);
+            var edgesLen = new List<float>(16384);
+            var edgesRigid = new List<bool>(16384);
+            var pairToEdgeIdx = new Dictionary<(int a, int b), int>(16384);
+
+            void AddUndirectedEdge(int u, int v, float d, bool isRigid)
+            {
+                if (u == v) return;
+                var pairKey = u < v ? (u, v) : (v, u);
+                if (pairToEdgeIdx.TryGetValue(pairKey, out int existingIdx))
+                {
+                    if (d < edgesLen[existingIdx]) edgesLen[existingIdx] = d;
+                    if (isRigid && !edgesRigid[existingIdx])
+                    {
+                        edgesRigid[existingIdx] = true;
+                        MarkEdgeRigidInAdjacency(vertAdj, u, v);
+                        MarkEdgeRigidInAdjacency(vertAdj, v, u);
+                    }
+                    return;
+                }
+
+                pairToEdgeIdx[pairKey] = edgesLen.Count;
+                edgesU.Add(u);
+                edgesV.Add(v);
+                edgesLen.Add(d);
+                edgesRigid.Add(isRigid);
+                vertAdj[u].Add(new GraphEdge(v, d, isBridge: false, isTunnel: false, isRigid: isRigid));
+                vertAdj[v].Add(new GraphEdge(u, d, isBridge: false, isTunnel: false, isRigid: isRigid));
+            }
+
+            for (int r = 0; r < roads.Count; r++)
+            {
+                var road = roads[r];
+                int[] indices = roadVertexIndices[r];
+                for (int i = 0; i < indices.Length - 1; i++)
+                {
+                    int u = indices[i];
+                    int v = indices[i + 1];
+                    if (u == v) continue;
+
+                    float dVert = Vector2.Distance(vertPosXZ[u], vertPosXZ[v]);
+                    float dReal = Vector2.Distance(
+                        new Vector2(road.Points[i].x, road.Points[i].z),
+                        new Vector2(road.Points[i + 1].x, road.Points[i + 1].z));
+                    float d = Mathf.Min(dVert, dReal);
+                    if (d < 0.01f) continue;
+                    AddUndirectedEdge(u, v, d, isRigid: false);
+                }
+            }
+
+            // 4. T-junction snapping: connect free endpoints (deg == 1) within <= 2.5m of another road segment
+            var roadBoundsXZ = new (float minX, float maxX, float minZ, float maxZ)[roads.Count];
+            for (int r = 0; r < roads.Count; r++)
+            {
+                Vector3[] pts = roads[r].Points;
+                float minX = float.MaxValue, maxX = float.MinValue;
+                float minZ = float.MaxValue, maxZ = float.MinValue;
+                for (int i = 0; i < pts.Length; i++)
+                {
+                    if (pts[i].x < minX) minX = pts[i].x;
+                    if (pts[i].x > maxX) maxX = pts[i].x;
+                    if (pts[i].z < minZ) minZ = pts[i].z;
+                    if (pts[i].z > maxZ) maxZ = pts[i].z;
+                }
+                roadBoundsXZ[r] = (minX, maxX, minZ, maxZ);
+            }
+
+            int rigidTJunctionLinks = 0;
+            float snapMaxSq = TJunctionSnapDistanceMeters * TJunctionSnapDistanceMeters;
+            for (int r = 0; r < roads.Count; r++)
+            {
+                var road = roads[r];
+                int[] indices = roadVertexIndices[r];
+                if (indices.Length < 2) continue;
+                float selfHalfW = road.WidthMeters * 0.5f;
+
+                for (int endPass = 0; endPass < 2; endPass++)
+                {
+                    int endIdx = endPass == 0 ? 0 : indices.Length - 1;
+                    int u = indices[endIdx];
+                    if (vertAdj[u].Count != 1) continue;
+
+                    Vector2 p2 = vertPosXZ[u];
+                    float bestSegDistSq = snapMaxSq;
+                    int bestTargetVertex = -1;
+                    float bestTargetHalfW = 0f;
+
+                    for (int otherIdx = 0; otherIdx < roads.Count; otherIdx++)
+                    {
+                        if (otherIdx == r) continue;
+                        var b = roadBoundsXZ[otherIdx];
+                        if (p2.x < b.minX - TJunctionSnapDistanceMeters || p2.x > b.maxX + TJunctionSnapDistanceMeters ||
+                            p2.y < b.minZ - TJunctionSnapDistanceMeters || p2.y > b.maxZ + TJunctionSnapDistanceMeters)
+                        {
+                            continue;
+                        }
+
+                        var other = roads[otherIdx];
+                        int[] oIndices = roadVertexIndices[otherIdx];
+                        for (int j = 0; j < oIndices.Length - 1; j++)
+                        {
+                            int ov0 = oIndices[j];
+                            int ov1 = oIndices[j + 1];
+                            if (ov0 == u || ov1 == u) continue;
+
+                            Vector2 closest = ClosestPointOnSegment2D(p2, vertPosXZ[ov0], vertPosXZ[ov1]);
+                            float segDistSq = (p2 - closest).sqrMagnitude;
+                            if (segDistSq <= bestSegDistSq)
+                            {
+                                bestSegDistSq = segDistSq;
+                                float d0Sq = (p2 - vertPosXZ[ov0]).sqrMagnitude;
+                                float d1Sq = (p2 - vertPosXZ[ov1]).sqrMagnitude;
+                                bestTargetVertex = d0Sq <= d1Sq ? ov0 : ov1;
+                                bestTargetHalfW = other.WidthMeters * 0.5f;
+                            }
+                        }
+                    }
+
+                    if (bestTargetVertex >= 0 && bestTargetVertex != u)
+                    {
+                        var pairKey = u < bestTargetVertex ? (u, bestTargetVertex) : (bestTargetVertex, u);
+                        if (!pairToEdgeIdx.ContainsKey(pairKey))
+                        {
+                            float linkLen = Vector2.Distance(p2, vertPosXZ[bestTargetVertex]);
+                            AddUndirectedEdge(u, bestTargetVertex, linkLen, isRigid: true);
+                            vertMaxHalfWidth[bestTargetVertex] = Mathf.Max(vertMaxHalfWidth[bestTargetVertex], selfHalfW);
+                            vertMaxHalfWidth[u] = Mathf.Max(vertMaxHalfWidth[u], bestTargetHalfW);
+                            rigidTJunctionLinks++;
+                        }
+                    }
+                }
+            }
+
+            // 5. Sample pre-carve Terrain heights & run 12 smoothing passes + 80 pure grade-clamp passes
+            int vCount = vertPosXZ.Count;
+            var rawGroundY = new float[vCount];
+            var solvedGroundY = new float[vCount];
+            for (int v = 0; v < vCount; v++)
+            {
+                float gy = terrainCtx.SampleWorldY(vertPosXZ[v].x, vertPosXZ[v].y);
+                rawGroundY[v] = gy;
+                solvedGroundY[v] = gy;
+            }
+
+            var nextY = new float[vCount];
+            const int smoothingPasses = 12;
+            for (int pass = 0; pass < smoothingPasses; pass++)
+            {
+                for (int v = 0; v < vCount; v++)
+                {
+                    List<GraphEdge> neighbors = vertAdj[v];
+                    if (neighbors.Count == 0)
+                    {
+                        nextY[v] = solvedGroundY[v];
+                        continue;
+                    }
+
+                    float weightedSum = 0f;
+                    float weightSum = 0f;
+                    for (int k = 0; k < neighbors.Count; k++)
+                    {
+                        GraphEdge edge = neighbors[k];
+                        float w = edge.IsRigid ? 4.0f : (1f / Mathf.Max(1.0f, edge.Length2D));
+                        weightedSum += solvedGroundY[edge.ToVertex] * w;
+                        weightSum += w;
+                    }
+
+                    float neighborAvg = weightedSum / weightSum;
+                    float target = Mathf.Lerp(neighborAvg, rawGroundY[v], 0.25f);
+                    nextY[v] = Mathf.Lerp(solvedGroundY[v], target, 0.45f);
+                }
+
+                for (int v = 0; v < vCount; v++)
+                {
+                    solvedGroundY[v] = nextY[v];
+                }
+            }
+
+            RunGradeClampPasses(
+                solvedGroundY, edgesU, edgesV, edgesLen, edgesRigid, clampedGrade,
+                minPasses: 80, maxPasses: 240, isLocked: null);
+
+            // 6. Flat Junction Pads: identify nodes with degree >= 3, solve pad-aware plateaus so every
+            //    pad is flat and every remaining corridor span between pads obeys <= clampedGrade, then lock
+            //    pad vertices and run 30 final grade-clamp passes on free segments.
+            var junctionNodes = new List<int>(512);
+            for (int v = 0; v < vCount; v++)
+            {
+                if (vertAdj[v].Count >= 3)
+                {
+                    junctionNodes.Add(v);
+                }
+            }
+
+            var isJunctionPad = new bool[vCount];
+            var nearestJunctionOwner = new int[vCount];
+            var nearestJunctionDist = new float[vCount];
+            for (int v = 0; v < vCount; v++)
+            {
+                nearestJunctionOwner[v] = -1;
+                nearestJunctionDist[v] = float.MaxValue;
+            }
+
+            var bfsQueue = new Queue<(int node, float graphDist)>(32);
+            var visitedBestDist = new Dictionary<int, float>(32);
+
+            for (int jIdx = 0; jIdx < junctionNodes.Count; jIdx++)
+            {
+                int jVert = junctionNodes[jIdx];
+                float padRadius = Mathf.Max(MinJunctionPadRadiusMeters, vertMaxHalfWidth[jVert] + 2.5f);
+                float maxGraphDist = padRadius * 1.45f;
+                Vector2 jPos = vertPosXZ[jVert];
+
+                bfsQueue.Clear();
+                visitedBestDist.Clear();
+                bfsQueue.Enqueue((jVert, 0f));
+                visitedBestDist[jVert] = 0f;
+
+                while (bfsQueue.Count > 0)
+                {
+                    var (cur, curGraphDist) = bfsQueue.Dequeue();
+                    float euclid = Vector2.Distance(vertPosXZ[cur], jPos);
+                    if (euclid <= padRadius)
+                    {
+                        isJunctionPad[cur] = true;
+                        if (euclid < nearestJunctionDist[cur])
+                        {
+                            nearestJunctionDist[cur] = euclid;
+                            nearestJunctionOwner[cur] = jVert;
+                        }
+                    }
+
+                    List<GraphEdge> adj = vertAdj[cur];
+                    for (int k = 0; k < adj.Count; k++)
+                    {
+                        GraphEdge edge = adj[k];
+                        float nextGraphDist = curGraphDist + (edge.IsRigid ? 0f : edge.Length2D);
+                        if (nextGraphDist > maxGraphDist) continue;
+                        if (Vector2.Distance(vertPosXZ[edge.ToVertex], jPos) > padRadius) continue;
+
+                        if (!visitedBestDist.TryGetValue(edge.ToVertex, out float prevDist) || nextGraphDist < prevDist)
+                        {
+                            visitedBestDist[edge.ToVertex] = nextGraphDist;
+                            bfsQueue.Enqueue((edge.ToVertex, nextGraphDist));
+                        }
+                    }
+                }
+            }
+
+            // Collapse each Flat Junction Pad into a single rigid super-node so multi-vertex pads slide as
+            // true flat plateaus and every inter-pad corridor span converges strictly to <= clampedGrade.
+            var superIdOfVertex = new int[vCount];
+            var junctionToSuperId = new Dictionary<int, int>(junctionNodes.Count);
+            var superYList = new List<float>(vCount);
+            for (int jIdx = 0; jIdx < junctionNodes.Count; jIdx++)
+            {
+                int jVert = junctionNodes[jIdx];
+                if (!junctionToSuperId.ContainsKey(jVert))
+                {
+                    junctionToSuperId[jVert] = superYList.Count;
+                    superYList.Add(solvedGroundY[jVert]);
+                }
+            }
+
+            for (int v = 0; v < vCount; v++)
+            {
+                int owner = nearestJunctionOwner[v];
+                if (owner >= 0 && junctionToSuperId.TryGetValue(owner, out int padSuperId))
+                {
+                    superIdOfVertex[v] = padSuperId;
+                }
+                else
+                {
+                    superIdOfVertex[v] = superYList.Count;
+                    superYList.Add(solvedGroundY[v]);
+                }
+            }
+
+            var superEdgesU = new List<int>(edgesU.Count);
+            var superEdgesV = new List<int>(edgesV.Count);
+            var superEdgesLen = new List<float>(edgesLen.Count);
+            var superEdgesRigid = new List<bool>(edgesRigid.Count);
+            var superPairToIdx = new Dictionary<(int a, int b), int>(edgesU.Count);
+
+            for (int e = 0; e < edgesU.Count; e++)
+            {
+                int su = superIdOfVertex[edgesU[e]];
+                int sv = superIdOfVertex[edgesV[e]];
+                if (su == sv) continue;
+
+                var pairKey = su < sv ? (su, sv) : (sv, su);
+                if (superPairToIdx.TryGetValue(pairKey, out int existingIdx))
+                {
+                    if (edgesLen[e] < superEdgesLen[existingIdx]) superEdgesLen[existingIdx] = edgesLen[e];
+                    if (edgesRigid[e]) superEdgesRigid[existingIdx] = true;
+                }
+                else
+                {
+                    superPairToIdx[pairKey] = superEdgesLen.Count;
+                    superEdgesU.Add(su);
+                    superEdgesV.Add(sv);
+                    superEdgesLen.Add(edgesLen[e]);
+                    superEdgesRigid.Add(edgesRigid[e]);
+                }
+            }
+
+            float[] superY = superYList.ToArray();
+            RunGradeClampPasses(
+                superY, superEdgesU, superEdgesV, superEdgesLen, superEdgesRigid, clampedGrade * 0.92f,
+                minPasses: 100, maxPasses: 400, isLocked: null);
+
+            for (int v = 0; v < vCount; v++)
+            {
+                solvedGroundY[v] = superY[superIdOfVertex[v]];
+            }
+
+            // Compute final consensual pad heights (exact Y_junction on isolated pads; smooth tent-tapered
+            // inverse-distance average when a vertex lies within <= padRadius of multiple close junctions)
+            var padWeightSum = new float[vCount];
+            var padTargetSum = new float[vCount];
+            for (int jIdx = 0; jIdx < junctionNodes.Count; jIdx++)
+            {
+                int jVert = junctionNodes[jIdx];
+                float yJunction = superY[junctionToSuperId[jVert]];
+                float padRadius = Mathf.Max(MinJunctionPadRadiusMeters, vertMaxHalfWidth[jVert] + 2.5f);
+                float maxGraphDist = padRadius * 1.45f;
+                Vector2 jPos = vertPosXZ[jVert];
+
+                bfsQueue.Clear();
+                visitedBestDist.Clear();
+                bfsQueue.Enqueue((jVert, 0f));
+                visitedBestDist[jVert] = 0f;
+
+                while (bfsQueue.Count > 0)
+                {
+                    var (cur, curGraphDist) = bfsQueue.Dequeue();
+                    float euclid = Vector2.Distance(vertPosXZ[cur], jPos);
+                    if (euclid <= padRadius && isJunctionPad[cur])
+                    {
+                        float w = Mathf.Max(0.01f, 1f - euclid / (padRadius + 0.05f)) / Mathf.Max(0.5f, euclid);
+                        padWeightSum[cur] += w;
+                        padTargetSum[cur] += yJunction * w;
+                    }
+
+                    List<GraphEdge> adj = vertAdj[cur];
+                    for (int k = 0; k < adj.Count; k++)
+                    {
+                        GraphEdge edge = adj[k];
+                        float nextGraphDist = curGraphDist + (edge.IsRigid ? 0f : edge.Length2D);
+                        if (nextGraphDist > maxGraphDist) continue;
+                        if (Vector2.Distance(vertPosXZ[edge.ToVertex], jPos) > padRadius) continue;
+
+                        if (!visitedBestDist.TryGetValue(edge.ToVertex, out float prevDist) || nextGraphDist < prevDist)
+                        {
+                            visitedBestDist[edge.ToVertex] = nextGraphDist;
+                            bfsQueue.Enqueue((edge.ToVertex, nextGraphDist));
+                        }
+                    }
+                }
+            }
+
+            int padVerticesCount = 0;
+            for (int v = 0; v < vCount; v++)
+            {
+                if (isJunctionPad[v] && padWeightSum[v] > 0f)
+                {
+                    solvedGroundY[v] = padTargetSum[v] / padWeightSum[v];
+                    padVerticesCount++;
+                }
+            }
+
+            // 30 final passes of grade clamp keeping Flat Junction Pad vertices locked
+            RunGradeClampPasses(
+                solvedGroundY, edgesU, edgesV, edgesLen, edgesRigid, clampedGrade,
+                minPasses: 30, maxPasses: 30, isLocked: isJunctionPad);
+
+            // 7. Write exact consensual heights back to all road polylines and measure max pre-carve deviation
+            float maxPreCarveDev = 0f;
+            for (int r = 0; r < roads.Count; r++)
+            {
+                var road = roads[r];
+                int[] indices = roadVertexIndices[r];
+                int count = road.Points.Length;
+                road.SurfaceGroundYs = new float[count];
+                road.StructureOffsets = new float[count];
+                road.BaseY = 0f;
+
+                for (int i = 0; i < count; i++)
+                {
+                    int v = indices[i];
+                    float y = solvedGroundY[v];
+                    road.Points[i].y = y;
+                    road.SurfaceGroundYs[i] = y;
+                    road.StructureOffsets[i] = 0f;
+
+                    float dev = Mathf.Abs(y - rawGroundY[v]);
+                    if (dev > maxPreCarveDev)
+                    {
+                        maxPreCarveDev = dev;
+                    }
+                }
+            }
+
+            return summary.WithReliefMetrics(
+                junctionNodes.Count,
+                padVerticesCount,
+                mergedVerticesCount,
+                rigidTJunctionLinks,
+                maxPreCarveDev);
+        }
+
+        private static void MarkEdgeRigidInAdjacency(List<List<GraphEdge>> vertAdj, int from, int to)
+        {
+            List<GraphEdge> list = vertAdj[from];
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i].ToVertex == to)
+                {
+                    list[i] = new GraphEdge(to, list[i].Length2D, list[i].IsBridge, list[i].IsTunnel, isRigid: true);
+                    break;
+                }
+            }
+        }
+
+        private static void RunGradeClampPasses(
+            float[] heights,
+            List<int> edgesU,
+            List<int> edgesV,
+            List<float> edgesLen,
+            List<bool> edgesRigid,
+            float clampedGrade,
+            int minPasses,
+            int maxPasses,
+            bool[] isLocked)
+        {
+            int eCount = edgesU.Count;
+            for (int pass = 0; pass < maxPasses; pass++)
+            {
+                bool reverse = (pass % 2) == 1;
+                float maxPassExcess = 0f;
+
+                for (int idx = 0; idx < eCount; idx++)
+                {
+                    int e = reverse ? (eCount - 1 - idx) : idx;
+                    int u = edgesU[e];
+                    int v = edgesV[e];
+                    bool lockU = isLocked != null && isLocked[u];
+                    bool lockV = isLocked != null && isLocked[v];
+                    if (lockU && lockV) continue;
+
+                    bool isRigid = edgesRigid != null && edgesRigid[e];
+                    float maxDy = isRigid ? 0f : clampedGrade * edgesLen[e];
+                    float dy = heights[v] - heights[u];
+                    float excessTotal = Mathf.Abs(dy) - maxDy;
+
+                    if (excessTotal > 0f)
+                    {
+                        if (excessTotal > maxPassExcess)
+                        {
+                            maxPassExcess = excessTotal;
+                        }
+
+                        float sign = dy >= 0f ? 1f : -1f;
+                        if (lockU)
+                        {
+                            heights[v] -= sign * excessTotal;
+                        }
+                        else if (lockV)
+                        {
+                            heights[u] += sign * excessTotal;
+                        }
+                        else
+                        {
+                            float halfExcess = excessTotal * 0.5f;
+                            heights[u] += sign * halfExcess;
+                            heights[v] -= sign * halfExcess;
+                        }
+                    }
+                }
+
+                if (pass + 1 >= minPasses && maxPassExcess <= 0.0002f)
+                {
+                    break;
+                }
+            }
+        }
+
+        private static bool TryFindNearestGroundVertex(
+            Vector3 pt,
+            List<Vector2> vertPosXZ,
+            List<int> groundVertexIds,
+            float maxDist,
+            out int bestGroundIdx)
+        {
+            Vector2 p2 = new Vector2(pt.x, pt.z);
+            float bestSq = maxDist * maxDist;
+            bestGroundIdx = -1;
+
+            for (int i = 0; i < groundVertexIds.Count; i++)
+            {
+                int gv = groundVertexIds[i];
+                float dSq = (vertPosXZ[gv] - p2).sqrMagnitude;
+                if (dSq <= bestSq)
+                {
+                    bestSq = dSq;
+                    bestGroundIdx = gv;
+                }
+            }
+
+            return bestGroundIdx >= 0;
+        }
+
+        private static HashSet<SpatialNodeKey2D> CollectChainPortalNodes(
+            List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
+            bool forBridges)
+        {
+            var deg = new Dictionary<SpatialNodeKey2D, int>(32);
+            for (int r = 0; r < roads.Count; r++)
+            {
+                var road = roads[r];
+                bool matches = forBridges ? (road.IsBridge || road.Layer > 0) : (road.IsTunnel || road.Layer < 0);
+                if (!matches || road.Points == null || road.Points.Length < 2) continue;
+
+                var k0 = new SpatialNodeKey2D(road.Points[0]);
+                var k1 = new SpatialNodeKey2D(road.Points[road.Points.Length - 1]);
+                deg[k0] = deg.TryGetValue(k0, out int c0) ? (c0 + 1) : 1;
+                deg[k1] = deg.TryGetValue(k1, out int c1) ? (c1 + 1) : 1;
+            }
+
+            var portals = new HashSet<SpatialNodeKey2D>();
+            foreach (var kv in deg)
+            {
+                if (kv.Value == 1)
+                {
+                    portals.Add(kv.Key);
+                }
+            }
+            return portals;
+        }
+
+        internal static int ResolveEffectiveLayer(LuandaGeoJsonRoadImporter.RoadFeatureData road)
         {
             if (road.IsBridge || road.Layer > 0) return Mathf.Max(1, road.Layer);
             if (road.IsTunnel || road.Layer < 0) return Mathf.Min(-1, road.Layer);
             return 0;
         }
 
-        private static SanitizationSummary SanitizeStructures(List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads)
+        private static SanitizationSummary SanitizeStructures(
+            List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
+            bool enableGradeSeparatedStructures)
         {
+            int rawBridges = 0;
+            int rawTunnels = 0;
+            for (int r = 0; r < roads.Count; r++)
+            {
+                if (roads[r].IsBridge || roads[r].Layer > 0) rawBridges++;
+                else if (roads[r].IsTunnel || roads[r].Layer < 0) rawTunnels++;
+            }
+
+            // Build ground road junction/collinearity graph BEFORE flattening, so we can report
+            // exact strict-criteria counts whether toggle is false or true.
+            BuildCollinearApproachGraph(roads, out var approachAdj, out var approachKeys, out var approachDeg);
+
+            int strictQualifiedCount = CountStrictlyQualifiedStructureWays(roads, approachAdj, approachKeys, approachDeg);
+
             int microBridgesLeveled = 0;
             int microTunnelsLeveled = 0;
-            int unsafeTunnelsLeveled = 0;
+            int unsafeApproachLeveled = 0;
 
-            // A. Group connected bridge features & discard chains shorter than 25m
-            SanitizeStructureChainsByLength(roads, forBridges: true, out int keptBridges, out microBridgesLeveled);
-
-            // B. Group connected tunnel features & discard chains shorter than 25m
-            SanitizeStructureChainsByLength(roads, forBridges: false, out int keptTunnels, out microTunnelsLeveled);
-
-            // C. For any remaining tunnel chain >= 25m, verify 40m unobstructed approach ramp on BOTH ends;
-            //    if either side lacks 40m clearance, level tunnel smoothly to surface (no deep Terrain craters).
-            if (keptTunnels > 0)
+            if (!enableGradeSeparatedStructures)
             {
-                BuildGroundApproachGraph(roads, out var approachAdj, out var approachKeys);
-                var visitedTunnel = new bool[roads.Count];
-
                 for (int r = 0; r < roads.Count; r++)
                 {
-                    if (visitedTunnel[r]) continue;
-                    var seed = roads[r];
-                    if (!seed.IsTunnel && seed.Layer >= 0) continue;
+                    var road = roads[r];
+                    if (road.IsBridge || road.Layer > 0)
+                    {
+                        road.IsBridge = false;
+                        road.Layer = 0;
+                        road.BridgeKind = LuandaGeoJsonRoadImporter.BridgeCrossingKind.None;
+                        microBridgesLeveled++;
+                    }
+                    else if (road.IsTunnel || road.Layer < 0)
+                    {
+                        road.IsTunnel = false;
+                        road.Layer = 0;
+                        road.BridgeKind = LuandaGeoJsonRoadImporter.BridgeCrossingKind.None;
+                        microTunnelsLeveled++;
+                    }
+                }
 
-                    List<int> chain = CollectConnectedStructureChain(roads, r, forBridges: false, visitedTunnel);
-                    if (!VerifyTunnelChainHas40mApproachesOnBothSides(roads, chain, approachAdj, approachKeys))
+                return new SanitizationSummary(
+                    rawBridges, rawTunnels, strictQualifiedCount,
+                    realViaductsKept: 0, realTunnelsKept: 0,
+                    microBridgesLeveled, microTunnelsLeveled, unsafeApproachLeveled: 0);
+            }
+
+            // Strict filtering when grade-separated structures ARE enabled:
+            // A. Chain total length >= 25m
+            SanitizeStructureChainsByLength(roads, forBridges: true, out int keptBridges, out microBridgesLeveled);
+            SanitizeStructureChainsByLength(roads, forBridges: false, out int keptTunnels, out microTunnelsLeveled);
+
+            // B. Both ends of any kept bridge or tunnel chain must have >= 35m (40m for tunnels) free collinear (<35 deg)
+            //    continuation without encountering a degree >= 3 junction; otherwise flatten cleanly to surface.
+            if (keptBridges > 0)
+            {
+                var visitedBr = new bool[roads.Count];
+                for (int r = 0; r < roads.Count; r++)
+                {
+                    if (visitedBr[r]) continue;
+                    var seed = roads[r];
+                    if (!seed.IsBridge && seed.Layer <= 0) continue;
+
+                    List<int> chain = CollectConnectedStructureChain(roads, r, forBridges: true, visitedBr);
+                    if (!VerifyChainCollinearApproachesOnBothSides(roads, chain, forBridges: true, MinCollinearFreeRampMeters, approachAdj, approachKeys, approachDeg))
                     {
                         for (int k = 0; k < chain.Count; k++)
                         {
-                            var tr = roads[chain[k]];
-                            tr.IsTunnel = false;
-                            tr.Layer = 0;
-                            tr.BridgeKind = LuandaGeoJsonRoadImporter.BridgeCrossingKind.None;
-                            unsafeTunnelsLeveled++;
+                            var br = roads[chain[k]];
+                            br.IsBridge = false;
+                            br.Layer = 0;
+                            br.BridgeKind = LuandaGeoJsonRoadImporter.BridgeCrossingKind.None;
+                            unsafeApproachLeveled++;
+                        }
+                        keptBridges -= chain.Count;
+                    }
+                }
+            }
+
+            if (keptTunnels > 0)
+            {
+                var visitedTn = new bool[roads.Count];
+                for (int r = 0; r < roads.Count; r++)
+                {
+                    if (visitedTn[r]) continue;
+                    var seed = roads[r];
+                    if (!seed.IsTunnel && seed.Layer >= 0) continue;
+
+                    List<int> chain = CollectConnectedStructureChain(roads, r, forBridges: false, visitedTn);
+                    if (!VerifyChainCollinearApproachesOnBothSides(roads, chain, forBridges: false, MinTunnelBothSidesRampMeters, approachAdj, approachKeys, approachDeg))
+                    {
+                        for (int k = 0; k < chain.Count; k++)
+                        {
+                            var tn = roads[chain[k]];
+                            tn.IsTunnel = false;
+                            tn.Layer = 0;
+                            tn.BridgeKind = LuandaGeoJsonRoadImporter.BridgeCrossingKind.None;
+                            unsafeApproachLeveled++;
                         }
                         keptTunnels -= chain.Count;
                     }
                 }
             }
 
-            // D. Mark kept real bridges >= 25m as ElevatedViaduct
             int finalViaducts = 0;
             int finalTunnels = 0;
             for (int r = 0; r < roads.Count; r++)
@@ -423,11 +1279,41 @@ namespace Quadradinho.Editor
             }
 
             return new SanitizationSummary(
-                finalViaducts,
-                finalTunnels,
-                microBridgesLeveled,
-                microTunnelsLeveled,
-                unsafeTunnelsLeveled);
+                rawBridges, rawTunnels, strictQualifiedCount,
+                finalViaducts, finalTunnels,
+                microBridgesLeveled, microTunnelsLeveled, unsafeApproachLeveled);
+        }
+
+        private static int CountStrictlyQualifiedStructureWays(
+            List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
+            List<List<(int next, Vector2 dir, float len)>> approachAdj,
+            Dictionary<SpatialNodeKey2D, int> approachKeys,
+            Dictionary<SpatialNodeKey2D, int> approachDeg)
+        {
+            int qualified = 0;
+            for (int b = 0; b < 2; b++)
+            {
+                bool forBridges = (b == 0);
+                var visited = new bool[roads.Count];
+                for (int r = 0; r < roads.Count; r++)
+                {
+                    if (visited[r]) continue;
+                    var seed = roads[r];
+                    bool matches = forBridges ? (seed.IsBridge || seed.Layer > 0) : (seed.IsTunnel || seed.Layer < 0);
+                    if (!matches) continue;
+
+                    List<int> chain = CollectConnectedStructureChain(roads, r, forBridges, visited);
+                    float len = 0f;
+                    for (int k = 0; k < chain.Count; k++) len += ComputePolylineLength2D(roads[chain[k]].Points);
+
+                    if (len >= MinStructureChainLengthMeters &&
+                        VerifyChainCollinearApproachesOnBothSides(roads, chain, forBridges, MinCollinearFreeRampMeters, approachAdj, approachKeys, approachDeg))
+                    {
+                        qualified += chain.Count;
+                    }
+                }
+            }
+            return qualified;
         }
 
         private static void SanitizeStructureChainsByLength(
@@ -534,15 +1420,18 @@ namespace Quadradinho.Editor
             return chain;
         }
 
-        private static void BuildGroundApproachGraph(
+        private static void BuildCollinearApproachGraph(
             List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
-            out List<List<(int next, float len)>> adj,
-            out Dictionary<SpatialNodeKey2D, int> keyToIdx)
+            out List<List<(int next, Vector2 dir, float len)>> adj,
+            out Dictionary<SpatialNodeKey2D, int> keyToIdx,
+            out Dictionary<SpatialNodeKey2D, int> nodeDegrees)
         {
-            var localAdj = new List<List<(int, float)>>(4096);
+            var localAdj = new List<List<(int next, Vector2 dir, float len)>>(4096);
             var localKeys = new Dictionary<SpatialNodeKey2D, int>(4096);
+            var localDeg = new Dictionary<SpatialNodeKey2D, int>(4096);
             adj = localAdj;
             keyToIdx = localKeys;
+            nodeDegrees = localDeg;
 
             int GetNode(Vector3 pt)
             {
@@ -550,92 +1439,123 @@ namespace Quadradinho.Editor
                 if (localKeys.TryGetValue(k, out int existing)) return existing;
                 int id = localAdj.Count;
                 localKeys[k] = id;
-                localAdj.Add(new List<(int, float)>(4));
+                localAdj.Add(new List<(int, Vector2, float)>(4));
                 return id;
             }
 
             for (int r = 0; r < roads.Count; r++)
             {
                 var road = roads[r];
-                if (road.IsTunnel || road.Layer < 0 || road.IsBridge || road.Layer > 0) continue;
                 Vector3[] pts = road.Points;
+                if (pts == null || pts.Length < 2) continue;
+
+                for (int i = 0; i < pts.Length; i++)
+                {
+                    var dk = new SpatialNodeKey2D(pts[i]);
+                    int contrib = (i == 0 || i == pts.Length - 1) ? 1 : 2;
+                    localDeg[dk] = localDeg.TryGetValue(dk, out int cur) ? (cur + contrib) : contrib;
+                }
+
+                if (road.IsBridge || road.Layer > 0 || road.IsTunnel || road.Layer < 0) continue;
+
                 for (int i = 0; i < pts.Length - 1; i++)
                 {
                     int u = GetNode(pts[i]);
                     int v = GetNode(pts[i + 1]);
                     if (u == v) continue;
-                    float len = Vector2.Distance(new Vector2(pts[i].x, pts[i].z), new Vector2(pts[i + 1].x, pts[i + 1].z));
-                    adj[u].Add((v, len));
-                    adj[v].Add((u, len));
+                    Vector2 d2 = new Vector2(pts[i + 1].x - pts[i].x, pts[i + 1].z - pts[i].z);
+                    float len = d2.magnitude;
+                    if (len < 0.01f) continue;
+                    Vector2 dir = d2 / len;
+                    localAdj[u].Add((v, dir, len));
+                    localAdj[v].Add((u, -dir, len));
                 }
             }
         }
 
-        private static bool VerifyTunnelChainHas40mApproachesOnBothSides(
+        private static bool VerifyChainCollinearApproachesOnBothSides(
             List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
             List<int> chain,
-            List<List<(int next, float len)>> approachAdj,
-            Dictionary<SpatialNodeKey2D, int> keyToIdx)
+            bool forBridges,
+            float requiredClearMeters,
+            List<List<(int next, Vector2 dir, float len)>> approachAdj,
+            Dictionary<SpatialNodeKey2D, int> keyToIdx,
+            Dictionary<SpatialNodeKey2D, int> approachDeg)
         {
-            // Find chain perimeter endpoints (degree == 1 inside tunnel chain)
-            var counts = new Dictionary<SpatialNodeKey2D, int>(8);
+            var portalInfos = new Dictionary<SpatialNodeKey2D, (int count, Vector2 outDir)>(8);
             for (int k = 0; k < chain.Count; k++)
             {
                 Vector3[] pts = roads[chain[k]].Points;
-                Increment(new SpatialNodeKey2D(pts[0]));
-                Increment(new SpatialNodeKey2D(pts[pts.Length - 1]));
+                if (pts == null || pts.Length < 2) continue;
+
+                Vector2 dStart = new Vector2(pts[0].x - pts[1].x, pts[0].z - pts[1].z).normalized;
+                Vector2 dEnd = new Vector2(pts[pts.Length - 1].x - pts[pts.Length - 2].x, pts[pts.Length - 1].z - pts[pts.Length - 2].z).normalized;
+                RecordPortal(new SpatialNodeKey2D(pts[0]), dStart);
+                RecordPortal(new SpatialNodeKey2D(pts[pts.Length - 1]), dEnd);
             }
 
-            void Increment(SpatialNodeKey2D key) => counts[key] = counts.TryGetValue(key, out int c) ? (c + 1) : 1;
+            void RecordPortal(SpatialNodeKey2D key, Vector2 outDir)
+            {
+                if (portalInfos.TryGetValue(key, out var cur))
+                {
+                    portalInfos[key] = (cur.count + 1, cur.outDir);
+                }
+                else
+                {
+                    portalInfos[key] = (1, outDir);
+                }
+            }
+
+            var keyByIdx = new SpatialNodeKey2D[approachAdj.Count];
+            foreach (var kv in keyToIdx)
+            {
+                keyByIdx[kv.Value] = kv.Key;
+            }
 
             int verifiedPortals = 0;
-            foreach (var kv in counts)
+            foreach (var kv in portalInfos)
             {
-                if (kv.Value != 1) continue;
-                if (!keyToIdx.TryGetValue(kv.Key, out int startIdx)) return false;
+                if (kv.Value.count != 1) continue;
+                if (!keyToIdx.TryGetValue(kv.Key, out int curIdx)) return false;
 
-                float maxReach = MeasureLongestSimplePath(approachAdj, startIdx, MinTunnelBothSidesRampMeters + 2f);
-                if (maxReach < MinTunnelBothSidesRampMeters)
+                Vector2 curDir = kv.Value.outDir;
+                float accum = 0f;
+                var visited = new HashSet<int> { curIdx };
+
+                while (accum < requiredClearMeters)
                 {
-                    return false;
+                    if (accum > 0.01f && approachDeg.TryGetValue(keyByIdx[curIdx], out int deg) && deg >= 3)
+                    {
+                        return false;
+                    }
+
+                    bool foundCollinear = false;
+                    var edges = approachAdj[curIdx];
+                    for (int i = 0; i < edges.Count; i++)
+                    {
+                        var edge = edges[i];
+                        if (visited.Contains(edge.next)) continue;
+                        if (Vector2.Angle(curDir, edge.dir) < MaxCollinearRampAngleDeg)
+                        {
+                            visited.Add(edge.next);
+                            accum += edge.len;
+                            curDir = edge.dir;
+                            curIdx = edge.next;
+                            foundCollinear = true;
+                            break;
+                        }
+                    }
+
+                    if (!foundCollinear)
+                    {
+                        return false;
+                    }
                 }
+
                 verifiedPortals++;
             }
 
             return verifiedPortals >= 2;
-        }
-
-        private static float MeasureLongestSimplePath(
-            List<List<(int next, float len)>> adj,
-            int startNode,
-            float targetCap)
-        {
-            var dist = new Dictionary<int, float>(64) { [startNode] = 0f };
-            var queue = new Queue<int>();
-            queue.Enqueue(startNode);
-            float maxD = 0f;
-
-            while (queue.Count > 0)
-            {
-                int u = queue.Dequeue();
-                float du = dist[u];
-                if (du >= targetCap) return du;
-                if (du > maxD) maxD = du;
-
-                var list = adj[u];
-                for (int i = 0; i < list.Count; i++)
-                {
-                    int nxt = list[i].next;
-                    float nd = du + list[i].len;
-                    if (!dist.TryGetValue(nxt, out float old) && nd <= targetCap + 10f)
-                    {
-                        dist[nxt] = nd;
-                        queue.Enqueue(nxt);
-                    }
-                }
-            }
-
-            return maxD;
         }
 
         private static float ComputePolylineLength2D(Vector3[] pts)
@@ -652,6 +1572,7 @@ namespace Quadradinho.Editor
         private static void ComputeValidatedStructureOffsets(
             List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
             int[][] roadVertexIndices,
+            List<Vector2> vertPosXZ,
             List<List<GraphEdge>> vertAdj,
             int vCount,
             float[] solvedGroundY,
@@ -662,37 +1583,54 @@ namespace Quadradinho.Editor
             bridgeOffsets = new float[vCount];
             tunnelOffsets = new float[vCount];
 
-            // Precompute required >= 6.0m vertical clearance above any lower crossed road for kept real viaducts
+            // Precompute exact intersection underY interpolation for kept viaducts (>= 25m & >= 35m collinear approaches)
             var bridgeRequiredLift = new Dictionary<int, float>();
             for (int r = 0; r < roads.Count; r++)
             {
                 var road = roads[r];
                 if (!road.IsBridge && road.Layer <= 0) continue;
 
-                float maxUnderDiff = 0f;
+                float reqLift = MinViaductClearanceMeters * Mathf.Max(1, road.Layer);
                 int[] brIdx = roadVertexIndices[r];
-                float brMinGround = float.MaxValue;
-                for (int i = 0; i < brIdx.Length; i++)
-                {
-                    brMinGround = Mathf.Min(brMinGround, solvedGroundY[brIdx[i]]);
-                }
 
                 for (int o = 0; o < roads.Count; o++)
                 {
                     if (o == r) continue;
                     var other = roads[o];
                     if (other.IsBridge || other.Layer > 0) continue;
-                    if (!PolylinesActuallyCross2D(road.Points, other.Points)) continue;
 
                     int[] oIdx = roadVertexIndices[o];
-                    for (int j = 0; j < oIdx.Length; j++)
+                    for (int i = 0; i < road.Points.Length - 1; i++)
                     {
-                        float underY = solvedGroundY[oIdx[j]];
-                        maxUnderDiff = Mathf.Max(maxUnderDiff, (underY + MinViaductClearanceMeters * Mathf.Max(1, road.Layer)) - brMinGround);
+                        Vector2 a0 = new Vector2(road.Points[i].x, road.Points[i].z);
+                        Vector2 a1 = new Vector2(road.Points[i + 1].x, road.Points[i + 1].z);
+
+                        for (int j = 0; j < other.Points.Length - 1; j++)
+                        {
+                            Vector2 b0 = new Vector2(other.Points[j].x, other.Points[j].z);
+                            Vector2 b1 = new Vector2(other.Points[j + 1].x, other.Points[j + 1].z);
+
+                            if ((a0 - b0).sqrMagnitude < 0.04f || (a0 - b1).sqrMagnitude < 0.04f ||
+                                (a1 - b0).sqrMagnitude < 0.04f || (a1 - b1).sqrMagnitude < 0.04f)
+                            {
+                                continue;
+                            }
+
+                            if (TrySegmentsCross2DWithParams(a0, a1, b0, b1, out float tBridge, out float uUnder))
+                            {
+                                float underY = Mathf.Lerp(solvedGroundY[oIdx[j]], solvedGroundY[oIdx[j + 1]], uUnder);
+                                float bridgeBaseY = Mathf.Lerp(solvedGroundY[brIdx[i]], solvedGroundY[brIdx[i + 1]], tBridge);
+                                float clearanceDiff = (underY + MinViaductClearanceMeters * Mathf.Max(1, road.Layer)) - bridgeBaseY;
+                                if (clearanceDiff > reqLift)
+                                {
+                                    reqLift = clearanceDiff;
+                                }
+                            }
+                        }
                     }
                 }
 
-                bridgeRequiredLift[r] = Mathf.Max(MinViaductClearanceMeters * Mathf.Max(1, road.Layer), maxUnderDiff);
+                bridgeRequiredLift[r] = reqLift;
             }
 
             if (bridgeRequiredLift.Count > 0)
@@ -700,10 +1638,11 @@ namespace Quadradinho.Editor
                 var seedDist = new float[vCount];
                 var targetOffset = new float[vCount];
                 var rampLen = new float[vCount];
+                var dirAtVertex = new Vector2[vCount];
                 for (int i = 0; i < vCount; i++)
                 {
                     seedDist[i] = float.MaxValue;
-                    rampLen[i] = MinViaductRampLengthMeters;
+                    rampLen[i] = MinCollinearFreeRampMeters;
                 }
 
                 var queue = new List<int>(64);
@@ -711,7 +1650,7 @@ namespace Quadradinho.Editor
                 {
                     int r = kv.Key;
                     float targetLift = kv.Value;
-                    float reqRampLen = Mathf.Max(MinViaductRampLengthMeters, targetLift / Mathf.Max(0.05f, clampedGrade));
+                    float reqRampLen = Mathf.Max(MinCollinearFreeRampMeters, targetLift / Mathf.Max(0.05f, clampedGrade));
                     int[] indices = roadVertexIndices[r];
 
                     for (int i = 0; i < indices.Length; i++)
@@ -720,11 +1659,19 @@ namespace Quadradinho.Editor
                         seedDist[v] = 0f;
                         targetOffset[v] = Mathf.Max(targetOffset[v], targetLift);
                         rampLen[v] = Mathf.Max(rampLen[v], reqRampLen);
+                        if (i == 0 && indices.Length >= 2)
+                        {
+                            dirAtVertex[v] = (vertPosXZ[indices[0]] - vertPosXZ[indices[1]]).normalized;
+                        }
+                        else if (i == indices.Length - 1 && indices.Length >= 2)
+                        {
+                            dirAtVertex[v] = (vertPosXZ[indices[indices.Length - 1]] - vertPosXZ[indices[indices.Length - 2]]).normalized;
+                        }
                         queue.Add(v);
                     }
                 }
 
-                PropagateRampField(vertAdj, vCount, queue, seedDist, targetOffset, rampLen, skipTunnels: true);
+                PropagateCollinearRampField(vertPosXZ, vertAdj, vCount, queue, seedDist, targetOffset, rampLen, dirAtVertex, skipTunnels: true);
                 for (int v = 0; v < vCount; v++)
                 {
                     if (seedDist[v] <= rampLen[v])
@@ -734,7 +1681,6 @@ namespace Quadradinho.Editor
                 }
             }
 
-            // Kept tunnels (>= 25m and verified 40m approaches both ends)
             bool hasAnyKeptTunnel = false;
             for (int r = 0; r < roads.Count; r++)
             {
@@ -746,6 +1692,7 @@ namespace Quadradinho.Editor
                 var seedDist = new float[vCount];
                 var targetDepth = new float[vCount];
                 var rampLen = new float[vCount];
+                var dirAtVertex = new Vector2[vCount];
                 for (int i = 0; i < vCount; i++)
                 {
                     seedDist[i] = float.MaxValue;
@@ -767,11 +1714,19 @@ namespace Quadradinho.Editor
                         seedDist[v] = 0f;
                         targetDepth[v] = Mathf.Max(targetDepth[v], depth);
                         rampLen[v] = Mathf.Max(rampLen[v], reqRamp);
+                        if (i == 0 && indices.Length >= 2)
+                        {
+                            dirAtVertex[v] = (vertPosXZ[indices[0]] - vertPosXZ[indices[1]]).normalized;
+                        }
+                        else if (i == indices.Length - 1 && indices.Length >= 2)
+                        {
+                            dirAtVertex[v] = (vertPosXZ[indices[indices.Length - 1]] - vertPosXZ[indices[indices.Length - 2]]).normalized;
+                        }
                         queue.Add(v);
                     }
                 }
 
-                PropagateRampField(vertAdj, vCount, queue, seedDist, targetDepth, rampLen, skipTunnels: false);
+                PropagateCollinearRampField(vertPosXZ, vertAdj, vCount, queue, seedDist, targetDepth, rampLen, dirAtVertex, skipTunnels: false);
                 for (int v = 0; v < vCount; v++)
                 {
                     if (seedDist[v] <= rampLen[v])
@@ -782,13 +1737,15 @@ namespace Quadradinho.Editor
             }
         }
 
-        private static void PropagateRampField(
+        private static void PropagateCollinearRampField(
+            List<Vector2> vertPosXZ,
             List<List<GraphEdge>> vertAdj,
             int vCount,
             List<int> queue,
             float[] seedDist,
             float[] targetMag,
             float[] rampLen,
+            Vector2[] dirAtVertex,
             bool skipTunnels)
         {
             var visited = new bool[vCount];
@@ -817,15 +1774,27 @@ namespace Quadradinho.Editor
                 float curMaxDist = rampLen[u];
                 if (seedDist[u] >= curMaxDist) continue;
 
+                // Stop immediately at any junction with degree >= 3 outside structure interior (no bleed onto cross streets)
                 List<GraphEdge> edges = vertAdj[u];
+                if (seedDist[u] > 0.01f && edges.Count >= 3) continue;
+
+                Vector2 curDir = dirAtVertex[u];
+                if (curDir.sqrMagnitude < 1e-4f) continue;
+
                 for (int k = 0; k < edges.Count; k++)
                 {
                     GraphEdge e = edges[k];
                     if (skipTunnels && e.IsTunnel) continue;
                     if (!skipTunnels && e.IsBridge) continue;
 
+                    Vector2 edgeDir = (vertPosXZ[e.ToVertex] - vertPosXZ[u]).normalized;
+                    if (Vector2.Angle(curDir, edgeDir) >= MaxCollinearRampAngleDeg) continue;
+
                     float nd = seedDist[u] + e.Length2D;
                     if (nd > curMaxDist) continue;
+
+                    // Halt before stepping into a degree >= 3 junction closer than 35m
+                    if (nd < MinCollinearFreeRampMeters && vertAdj[e.ToVertex].Count >= 3) continue;
 
                     float propMag = targetMag[u] * EvaluateEasedRamp(nd, curMaxDist);
                     float existingMag = targetMag[e.ToVertex] * EvaluateEasedRamp(seedDist[e.ToVertex], rampLen[e.ToVertex]);
@@ -834,10 +1803,34 @@ namespace Quadradinho.Editor
                         seedDist[e.ToVertex] = nd;
                         targetMag[e.ToVertex] = targetMag[u];
                         rampLen[e.ToVertex] = curMaxDist;
+                        dirAtVertex[e.ToVertex] = edgeDir;
                         queue.Add(e.ToVertex);
                     }
                 }
             }
+        }
+
+        private static bool TrySegmentsCross2DWithParams(
+            Vector2 a0, Vector2 a1, Vector2 b0, Vector2 b1,
+            out float tOnA, out float uOnB)
+        {
+            tOnA = 0f;
+            uOnB = 0f;
+            Vector2 r = a1 - a0;
+            Vector2 s = b1 - b0;
+            float denom = r.x * s.y - r.y * s.x;
+            if (Mathf.Abs(denom) < 1e-5f) return false;
+
+            Vector2 qp = b0 - a0;
+            float t = (qp.x * s.y - qp.y * s.x) / denom;
+            float u = (qp.x * r.y - qp.y * r.x) / denom;
+            if (t >= 0.02f && t <= 0.98f && u >= 0.02f && u <= 0.98f)
+            {
+                tOnA = t;
+                uOnB = u;
+                return true;
+            }
+            return false;
         }
 
         private static bool PolylinesActuallyCross2D(Vector3[] aPts, Vector3[] bPts)
@@ -858,7 +1851,7 @@ namespace Quadradinho.Editor
                         continue;
                     }
 
-                    if (SegmentsCross2D(a0, a1, b0, b1))
+                    if (TrySegmentsCross2DWithParams(a0, a1, b0, b1, out _, out _))
                     {
                         return true;
                     }
@@ -867,29 +1860,23 @@ namespace Quadradinho.Editor
             return false;
         }
 
-        private static bool SegmentsCross2D(Vector2 a0, Vector2 a1, Vector2 b0, Vector2 b1)
-        {
-            Vector2 r = a1 - a0;
-            Vector2 s = b1 - b0;
-            float denom = r.x * s.y - r.y * s.x;
-            if (Mathf.Abs(denom) < 1e-5f) return false;
-
-            Vector2 qp = b0 - a0;
-            float t = (qp.x * s.y - qp.y * s.x) / denom;
-            float u = (qp.x * r.y - qp.y * r.x) / denom;
-            return t >= 0.02f && t <= 0.98f && u >= 0.02f && u <= 0.98f;
-        }
-
         /// <summary>
         /// Generates seamless mitered extruded concrete bridge decks, outer-only guardrails,
-        /// piers (~20m), continuous tunnel retaining walls, and overhead slabs ONLY for validated
-        /// structures (>= 25m). Zero NetworkObjects; non-static for URP & OpenGL ES.
+        /// piers (~20m), continuous tunnel retaining walls, and overhead slabs ONLY when
+        /// <paramref name="reliefMode"/> is <see cref="LuandaGeoJsonRoadImporter.MapReliefMode.ReliefWithStructures"/>
+        /// and structures passed >= 25m + 35m collinear validation.
         /// </summary>
         public static StructuresBuildReport BuildBridgesAndTunnels(
             List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads,
             LuandaCoastlineAndHorizonBuilder.TerrainHeightContext terrainCtx,
-            LuandaGeoJsonRoadImporter.MaterialsBundle mats)
+            LuandaGeoJsonRoadImporter.MaterialsBundle mats,
+            LuandaGeoJsonRoadImporter.MapReliefMode reliefMode = LuandaGeoJsonRoadImporter.MapReliefMode.FlatBase)
         {
+            if (reliefMode != LuandaGeoJsonRoadImporter.MapReliefMode.ReliefWithStructures)
+            {
+                return default;
+            }
+
             var root = new GameObject("Luanda_BridgesAndTunnels");
             root.isStatic = false;
 
@@ -932,7 +1919,6 @@ namespace Quadradinho.Editor
                 float halfW = road.WidthMeters * 0.5f;
                 int count = pts.Length;
 
-                // 1. Continuous mitered concrete viaduct deck spans & outer parapets
                 EmitContinuousDeckSpans(
                     concreteWithColAcc, root.transform, road, unitMiters, isBridge, ViaductDeckThicknessMeters,
                     mats.BuildingConcrete, ref chunkCounter);
@@ -941,7 +1927,6 @@ namespace Quadradinho.Editor
                     concreteWithColAcc, root.transform, roads, r, unitMiters, ViaductDeckThicknessMeters,
                     mats.Curb, ref chunkCounter);
 
-                // 2. Concrete piers (~20m) down to terrain for elevated spans
                 float accumPillarDist = PillarSpacingMeters * 0.5f;
                 bool placedBridgeMidPillar = false;
 
@@ -983,7 +1968,6 @@ namespace Quadradinho.Editor
                     accumPillarDist += segLen2D - cursor;
                 }
 
-                // 3. Continuous mitered tunnel retaining walls & overhead slabs (only if tunnel survived validation)
                 if (isTunnel)
                 {
                     EmitContinuousTunnelWalls(
@@ -1286,13 +2270,15 @@ namespace Quadradinho.Editor
 
                 for (int i = 0; i < oPts.Length - 1; i++)
                 {
-                    Vector2 closest = ClosestPointOnSegment2D(p2, new Vector2(oPts[i].x, oPts[i].z), new Vector2(oPts[i + 1].x, oPts[i + 1].z));
-                    Vector3 closest3 = Vector3.Lerp(oPts[i], oPts[i + 1],
-                        Vector2.Distance(new Vector2(oPts[i].x, oPts[i].z), closest) /
-                        Mathf.Max(0.01f, Vector2.Distance(new Vector2(oPts[i].x, oPts[i].z), new Vector2(oPts[i + 1].x, oPts[i + 1].z))));
+                    Vector2 a2 = new Vector2(oPts[i].x, oPts[i].z);
+                    Vector2 b2 = new Vector2(oPts[i + 1].x, oPts[i + 1].z);
+                    Vector2 ab2 = b2 - a2;
+                    float lenSq = ab2.sqrMagnitude;
+                    float t = lenSq > 1e-4f ? Mathf.Clamp01(Vector2.Dot(p2 - a2, ab2) / lenSq) : 0f;
+                    Vector3 closest3 = Vector3.Lerp(oPts[i], oPts[i + 1], t);
 
                     if (Mathf.Abs(closest3.y - refY) > maxVertDiff) continue;
-                    Vector2 delta = p2 - closest;
+                    Vector2 delta = p2 - new Vector2(closest3.x, closest3.z);
                     if (delta.sqrMagnitude < thresholdSq)
                     {
                         return true;

@@ -737,7 +737,7 @@ namespace Quadradinho.Editor
 
                 Vector3 start = exit.TipPos;
                 Vector3 endXZ = start + exit.OutwardDir * safeLen;
-                const int ghostSubdivs = 6;
+                int ghostSubdivs = Mathf.Max(6, Mathf.CeilToInt(safeLen / 8.0f));
                 var ghostPts = new Vector3[ghostSubdivs + 1];
                 ghostPts[0] = start;
                 for (int s = 1; s <= ghostSubdivs; s++)
@@ -746,8 +746,9 @@ namespace Quadradinho.Editor
                     Vector3 p = Vector3.Lerp(start, endXZ, t);
                     if (terrainCtx != null)
                     {
-                        float vistaY = LuandaCoastlineAndHorizonBuilder.EvaluateVistaWorldY(terrainCtx, p.x, p.z) + 0.04f;
-                        p.y = Mathf.Lerp(start.y, vistaY, Mathf.SmoothStep(0f, 1f, t));
+                        float surfaceY = LuandaCoastlineAndHorizonBuilder.EvaluateGroundOrVistaWorldY(terrainCtx, p.x, p.z) + 0.22f;
+                        p.y = Mathf.Lerp(start.y, surfaceY, Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(t * 4f)));
+                        p.y = Mathf.Max(p.y, surfaceY);
                     }
                     ghostPts[s] = p;
                 }
@@ -759,7 +760,7 @@ namespace Quadradinho.Editor
                 Material surfaceMat = isAsphalt ? mats.Asphalt : mats.Ground;
 
                 Mesh deck = LuandaGeoJsonRoadImporter.BuildRibbonMesh(
-                    ghostPts, exit.Road.WidthMeters, exit.Road.WidthMeters * 0.25f, 6f);
+                    ghostPts, exit.Road.WidthMeters, exit.Road.WidthMeters * 0.25f, 6f, skirtDropMeters: 0.65f);
                 if (deck != null)
                 {
                     LuandaGeoJsonRoadImporter.AddMeshWithChunkFlush(
@@ -773,7 +774,8 @@ namespace Quadradinho.Editor
                         ref chunkCounter);
                 }
 
-                Mesh curb = LuandaGeoJsonRoadImporter.BuildCurbMeshes(ghostPts, exit.Road.WidthMeters, 0.45f);
+                Mesh curb = LuandaGeoJsonRoadImporter.BuildCurbMeshes(
+                    ghostPts, exit.Road.WidthMeters, 0.45f, skirtDropMeters: 0.65f);
                 if (curb != null)
                 {
                     LuandaGeoJsonRoadImporter.AddMeshWithChunkFlush(
@@ -787,7 +789,7 @@ namespace Quadradinho.Editor
                         ref chunkCounter);
                 }
 
-                Mesh dash = LuandaGeoJsonRoadImporter.BuildCenterDashLinesMesh(ghostPts, 0.22f, 3.2f, 4.3f, 0.01f);
+                Mesh dash = LuandaGeoJsonRoadImporter.BuildCenterDashLinesMesh(ghostPts, 0.22f, 3.2f, 4.3f, 0.008f);
                 if (dash != null)
                 {
                     LuandaGeoJsonRoadImporter.AddMeshWithChunkFlush(

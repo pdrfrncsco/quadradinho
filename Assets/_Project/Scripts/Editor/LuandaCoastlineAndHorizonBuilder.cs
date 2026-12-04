@@ -290,7 +290,8 @@ namespace Quadradinho.Editor
             double originLon,
             double originLat,
             float worldScale,
-            float verticalScale)
+            float verticalScale,
+            LuandaGeoJsonRoadImporter.MapReliefMode reliefMode = LuandaGeoJsonRoadImporter.MapReliefMode.FlatBase)
         {
             Bounds landBounds = ComputePlayableLandBounds(roadBounds);
             int res = TerrainHeightmapResolution;
@@ -316,21 +317,39 @@ namespace Quadradinho.Editor
             float stepX = landBounds.size.x / (res - 1);
             float stepZ = landBounds.size.z / (res - 1);
 
-            for (int gz = 0; gz < res; gz++)
+            if (reliefMode == LuandaGeoJsonRoadImporter.MapReliefMode.FlatBase)
             {
-                float wz = minZ + gz * stepZ;
-                for (int gx = 0; gx < res; gx++)
+                for (int gz = 0; gz < res; gz++)
                 {
-                    float wx = minX + gx * stepX;
-                    float demMeters = elevationGrid.SampleMetersAtWorldXZ(wx, wz, originLon, originLat, worldScale);
-                    float yDem = demMeters * verticalScale;
-                    worldHeights[gz, gx] = ApplyCoastalTransition(wx, wz, yDem);
+                    float wz = minZ + gz * stepZ;
+                    for (int gx = 0; gx < res; gx++)
+                    {
+                        float wx = minX + gx * stepX;
+                        worldHeights[gz, gx] = ApplyFlatBaseCoastalTransition(wx, wz);
+                    }
                 }
             }
+            else
+            {
+                for (int gz = 0; gz < res; gz++)
+                {
+                    float wz = minZ + gz * stepZ;
+                    for (int gx = 0; gx < res; gx++)
+                    {
+                        float wx = minX + gx * stepX;
+                        float demMeters = elevationGrid != null
+                            ? elevationGrid.SampleMetersAtWorldXZ(wx, wz, originLon, originLat, worldScale)
+                            : 0f;
+                        float yDem = demMeters * verticalScale;
+                        worldHeights[gz, gx] = ApplyCoastalTransition(wx, wz, yDem);
+                    }
+                }
 
-            // 3-pass smoothing to remove satellite DEM stair-stepping and match <= 8% terrain smoothness
-            SmoothHeightmapThreePasses(worldHeights, res);
-            EnforceCoastalSubmersion(worldHeights, res, minX, minZ, stepX, stepZ);
+                // 3-pass smoothing to remove satellite DEM stair-stepping followed by 30-pass 7% slope clamp
+                SmoothHeightmapThreePasses(worldHeights, res);
+                ClampTerrainSlopes(worldHeights, res, minX, minZ, stepX, stepZ, maxSlope: 0.07f, passes: 30);
+                EnforceCoastalSubmersion(worldHeights, res, minX, minZ, stepX, stepZ);
+            }
 
             GameObject terrainGo = Terrain.CreateTerrainGameObject(terrainData);
             terrainGo.name = "Luanda_Terrain";
@@ -340,7 +359,7 @@ namespace Quadradinho.Editor
             var terrain = terrainGo.GetComponent<Terrain>();
             terrain.materialTemplate = EnsureTerrainMaterial();
             terrain.drawTreesAndFoliage = false;
-            terrain.heightmapPixelError = 10f;
+            terrain.heightmapPixelError = 1.5f;
             terrain.basemapDistance = 1200f;
             terrain.shadowCastingMode = ShadowCastingMode.On;
 
@@ -354,7 +373,7 @@ namespace Quadradinho.Editor
 
         /// <summary>
         /// Flattens/carves terrain cells just beneath road beds (<c>roadY - 0.25f</c>) across the full
-        /// width + 2.5m shoulder margin with 6.0m linear outward feathering, followed by a strict
+        /// width + 1.2m shoulder margin with 3.5m linear outward feathering, followed by a strict
         /// bilinear quad safety pass ensuring zero road nodes ever fall below Terrain.SampleHeight.
         /// </summary>
         public static void CarveTerrainUnderRoads(
@@ -379,8 +398,8 @@ namespace Quadradinho.Editor
             var lowestCutY = new float[res, res];
 
             const float carveClearance = 0.25f;
-            const float marginMeters = 2.5f;
-            const float featherMeters = 6.0f;
+            const float marginMeters = 1.2f;
+            const float featherMeters = 3.5f;
 
             for (int r = 0; r < roads.Count; r++)
             {
@@ -440,8 +459,7 @@ namespace Quadradinho.Editor
                                 ? Mathf.Lerp(road.StructureOffsets[i], road.StructureOffsets[i + 1], t)
                                 : 0f;
 
-                            // Skip carving terrain under elevated bridges / ramps
-                            if (!isTunnel && closestStructOffset > 0.35f)
+                            if (!isTunnel && closestStructOffset >= 1.8f)
                             {
                                 continue;
                             }
@@ -461,6 +479,16 @@ namespace Quadradinho.Editor
                             float w = dist <= segInnerRadius
                                 ? 1f
                                 : Mathf.Clamp01(1f - (dist - segInnerRadius) / segFeather);
+
+                            if (!isTunnel && closestStructOffset > 0f)
+                            {
+                                w *= Mathf.Clamp01(1f - closestStructOffset / 1.8f);
+                            }
+
+                            if (w <= 0.0001f)
+                            {
+                                continue;
+                            }
 
                             float desiredTerrainY = closest.y - carveClearance;
 
@@ -525,15 +553,29 @@ namespace Quadradinho.Editor
                 bool isTunnel = road.IsTunnel || road.Layer < 0;
                 bool hasOffsets = road.StructureOffsets != null && road.StructureOffsets.Length == road.Points.Length;
                 Vector3[] pts = road.Points;
-                for (int i = 0; i < pts.Length; i++)
+                float edgeHalfW = road.WidthMeters * 0.5f + 1.0f;
+                for (int i = 0; i + 1 < pts.Length; i++)
                 {
+                    Vector3 a = pts[i];
+                    Vector3 b = pts[i + 1];
                     float offA = hasOffsets ? road.StructureOffsets[i] : 0f;
-                    ClampQuadUnderPoint(pts[i], offA);
+                    float offB = hasOffsets ? road.StructureOffsets[i + 1] : 0f;
 
-                    if (i + 1 < pts.Length)
+                    float segLen2D = Vector2.Distance(new Vector2(a.x, a.z), new Vector2(b.x, b.z));
+                    int steps = Mathf.Max(1, Mathf.CeilToInt(segLen2D / 3.0f));
+                    Vector3 flatDir = segLen2D > 0.001f
+                        ? new Vector3(b.x - a.x, 0f, b.z - a.z).normalized
+                        : Vector3.forward;
+                    Vector3 right = new Vector3(flatDir.z, 0f, -flatDir.x);
+
+                    for (int s = 0; s <= steps; s++)
                     {
-                        float offMid = hasOffsets ? 0.5f * (road.StructureOffsets[i] + road.StructureOffsets[i + 1]) : 0f;
-                        ClampQuadUnderPoint(0.5f * (pts[i] + pts[i + 1]), offMid);
+                        float t = (float)s / steps;
+                        Vector3 center = Vector3.Lerp(a, b, t);
+                        float off = Mathf.Lerp(offA, offB, t);
+                        ClampQuadUnderPoint(center, off);
+                        ClampQuadUnderPoint(center - right * edgeHalfW, off);
+                        ClampQuadUnderPoint(center + right * edgeHalfW, off);
                     }
                 }
 
@@ -658,6 +700,24 @@ namespace Quadradinho.Editor
             return new HorizonBuildSummary(playableLandBounds, northCount, eastCount, southCount, 3);
         }
 
+        private static float ApplyFlatBaseCoastalTransition(float wx, float wz)
+        {
+            float d = SignedLandDistance(wx, wz);
+            if (d >= 0.8f)
+            {
+                return GroundY;
+            }
+
+            float seaFloorY = BayWaterY - 0.35f;
+            if (d <= -3.0f)
+            {
+                return seaFloorY;
+            }
+
+            float t = Mathf.SmoothStep(0f, 1f, (d + 3.0f) / 3.8f);
+            return Mathf.Lerp(seaFloorY, GroundY, t);
+        }
+
         private static float ApplyCoastalTransition(float wx, float wz, float yDem)
         {
             float d = SignedLandDistance(wx, wz);
@@ -709,6 +769,69 @@ namespace Quadradinho.Editor
                     for (int gx = 0; gx < res; gx++)
                     {
                         heights[gz, gx] = temp[gz, gx];
+                    }
+                }
+            }
+        }
+
+        private static void ClampTerrainSlopes(
+            float[,] heights,
+            int res,
+            float minX,
+            float minZ,
+            float stepX,
+            float stepZ,
+            float maxSlope,
+            int passes)
+        {
+            var isLand = new bool[res, res];
+            for (int gz = 0; gz < res; gz++)
+            {
+                float wz = minZ + gz * stepZ;
+                for (int gx = 0; gx < res; gx++)
+                {
+                    float wx = minX + gx * stepX;
+                    isLand[gz, gx] = SignedLandDistance(wx, wz) >= 0.8f;
+                }
+            }
+
+            float maxDyX = maxSlope * stepX;
+            float maxDyZ = maxSlope * stepZ;
+            float maxDyDiag = maxSlope * Mathf.Sqrt(stepX * stepX + stepZ * stepZ);
+
+            void RelaxPair(int z0, int x0, int z1, int x1, float maxDy)
+            {
+                if (!isLand[z0, x0] || !isLand[z1, x1])
+                {
+                    return;
+                }
+
+                float h0 = heights[z0, x0];
+                float h1 = heights[z1, x1];
+                float diff = h1 - h0;
+                float excess = Mathf.Abs(diff) - maxDy;
+                if (excess > 0f)
+                {
+                    float half = excess * 0.5f;
+                    float sign = diff >= 0f ? 1f : -1f;
+                    heights[z0, x0] = h0 + sign * half;
+                    heights[z1, x1] = h1 - sign * half;
+                }
+            }
+
+            for (int pass = 0; pass < passes; pass++)
+            {
+                bool reverse = (pass % 2) == 1;
+                for (int iz = 0; iz < res; iz++)
+                {
+                    int gz = reverse ? (res - 1 - iz) : iz;
+                    for (int ix = 0; ix < res; ix++)
+                    {
+                        int gx = reverse ? (res - 1 - ix) : ix;
+                        if (gx + 1 < res) RelaxPair(gz, gx, gz, gx + 1, maxDyX);
+                        if (gz + 1 < res) RelaxPair(gz, gx, gz + 1, gx, maxDyZ);
+                        if (gx + 1 < res && gz + 1 < res) RelaxPair(gz, gx, gz + 1, gx + 1, maxDyDiag);
+                        if (gx - 1 >= 0 && gz + 1 < res) RelaxPair(gz, gx, gz + 1, gx - 1, maxDyDiag);
                     }
                 }
             }
@@ -914,7 +1037,7 @@ namespace Quadradinho.Editor
             // Slight inward overlap skirt tucks under Terrain perimeter triangles cleanly to guarantee zero seams
             if (borderDist <= 0.01f)
             {
-                return edgeY - 0.16f;
+                return edgeY - 0.65f;
             }
 
             float hill = 0f;
@@ -932,6 +1055,19 @@ namespace Quadradinho.Editor
             }
 
             return targetY;
+        }
+
+        internal static float EvaluateGroundOrVistaWorldY(TerrainHeightContext terrainCtx, float x, float z)
+        {
+            Bounds b = terrainCtx.LandBounds;
+            float dx = Mathf.Max(0f, Mathf.Max(b.min.x - x, x - b.max.x));
+            float dz = Mathf.Max(0f, Mathf.Max(b.min.z - z, z - b.max.z));
+            if (dx <= 0.01f && dz <= 0.01f)
+            {
+                return terrainCtx.SampleWorldY(x, z);
+            }
+
+            return EvaluateVistaWorldY(terrainCtx, x, z);
         }
 
         private static void BuildVistaTerrainBackdrop(TerrainHeightContext terrainCtx, Material groundMat)

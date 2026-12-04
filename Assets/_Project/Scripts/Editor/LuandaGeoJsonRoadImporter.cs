@@ -52,12 +52,20 @@ namespace Quadradinho.Editor
 
         private string _geoJsonPath = DefaultGeoJsonPath;
         private float _worldScale = 0.40f;
-        private float _verticalScale = 0.40f * 0.85f;
+        private float _verticalScale = 0.40f * 0.65f;
         private float _maxRoadGrade = LuandaRoadReliefSolverAndStructures.DefaultMaxRoadGrade;
+        private MapReliefMode _reliefMode = MapReliefMode.SmoothRelief;
         private double _originLat = DefaultOriginLat;
         private double _originLon = DefaultOriginLon;
         private LuandaElevationFetcher.ElevationGridData _lastElevationGrid;
         private RealMapBuildReport _lastReport;
+
+        public enum MapReliefMode
+        {
+            FlatBase = 0,              // Degrau 1: plano base limpo (default agora)
+            SmoothRelief = 1,          // Degrau 2: relevo suave <= 7% + Flat Junction Pads
+            ReliefWithStructures = 2   // Degrau 3: relevo + viadutos estritamente validados
+        }
 
         public enum RoadHierarchyGroup
         {
@@ -248,8 +256,10 @@ namespace Quadradinho.Editor
             EditorGUILayout.Space(8f);
             EditorGUILayout.LabelField("Luanda — Importador GeoJSON (Circuito Central + Relevo)", EditorStyles.boldLabel);
             EditorGUILayout.HelpBox(
-                "Gera a cena separada Assets/_Project/Scenes/03_Luanda_RealMap.unity com relevo DEM offline, " +
-                "estradas suavizadas (<= 11%), viadutos e passagens inferiores, sem alterar 02_Luanda_VerticalSlice.unity.",
+                "Gera a cena separada Assets/_Project/Scenes/03_Luanda_RealMap.unity sem alterar 02_Luanda_VerticalSlice.unity.\n" +
+                "• FlatBase (Degrau 1): rede viária 100% lisa a Y=0.00m sobre terreno plano Y=-0.10m + Baía.\n" +
+                "• SmoothRelief (Degrau 2): relevo DEM suavizado (<= 7%), fusão espacial 3x3 e Flat Junction Pads.\n" +
+                "• ReliefWithStructures (Degrau 3): relevo + viadutos e túneis estritamente validados.",
                 MessageType.Info);
 
             EditorGUILayout.Space(6f);
@@ -259,11 +269,15 @@ namespace Quadradinho.Editor
             _worldScale = EditorGUILayout.Slider("World Scale (ETS 2)", _worldScale, 0.15f, 1.00f);
             if (EditorGUI.EndChangeCheck())
             {
-                _verticalScale = _worldScale * 0.85f;
+                _verticalScale = _worldScale * 0.65f;
             }
 
-            _verticalScale = EditorGUILayout.Slider("Vertical Scale (Relevo)", _verticalScale, 0.08f, 1.00f);
-            _maxRoadGrade = EditorGUILayout.Slider("Max Road Grade", _maxRoadGrade, 0.05f, 0.25f);
+            _reliefMode = (MapReliefMode)EditorGUILayout.EnumPopup("Modo de Relevo", _reliefMode);
+            using (new EditorGUI.DisabledScope(_reliefMode == MapReliefMode.FlatBase))
+            {
+                _verticalScale = EditorGUILayout.Slider("Vertical Scale (Relevo)", _verticalScale, 0.08f, 1.00f);
+                _maxRoadGrade = EditorGUILayout.Slider("Max Road Grade", _maxRoadGrade, 0.05f, 0.25f);
+            }
             _originLat = EditorGUILayout.DoubleField("Origem Mutamba Lat", _originLat);
             _originLon = EditorGUILayout.DoubleField("Origem Mutamba Lon", _originLon);
 
@@ -275,7 +289,7 @@ namespace Quadradinho.Editor
                 _lastElevationGrid = LuandaElevationFetcher.FetchAndSaveElevationGrid();
             }
 
-            if (GUILayout.Button("2. Reconstruir Mapa com Relevo & Viadutos", GUILayout.Height(34f)))
+            if (GUILayout.Button("2. Reconstruir Mapa 03_Luanda_RealMap", GUILayout.Height(34f)))
             {
                 _lastReport = BuildRealMapScene(
                     _geoJsonPath,
@@ -285,7 +299,8 @@ namespace Quadradinho.Editor
                     generateBlockout: true,
                     updateBuildSettings: true,
                     verticalScale: _verticalScale,
-                    maxRoadGrade: _maxRoadGrade);
+                    maxRoadGrade: _maxRoadGrade,
+                    reliefMode: _reliefMode);
             }
 
             EditorGUILayout.Space(4f);
@@ -335,7 +350,8 @@ namespace Quadradinho.Editor
             bool generateBlockout = true,
             bool updateBuildSettings = true,
             float verticalScale = -1f,
-            float maxRoadGrade = LuandaRoadReliefSolverAndStructures.DefaultMaxRoadGrade)
+            float maxRoadGrade = LuandaRoadReliefSolverAndStructures.DefaultMaxRoadGrade,
+            MapReliefMode reliefMode = MapReliefMode.SmoothRelief)
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode)
             {
@@ -349,7 +365,7 @@ namespace Quadradinho.Editor
                 throw new FileNotFoundException($"GeoJSON não encontrado em: {fullPath}");
             }
 
-            float effectiveVerticalScale = verticalScale > 0f ? verticalScale : (worldScale * 0.85f);
+            float effectiveVerticalScale = verticalScale > 0f ? verticalScale : (worldScale * 0.65f);
 
             MaterialsBundle mats = LoadMaterials();
             List<RoadFeatureData> roads = ParseGeoJsonRoads(fullPath, worldScale, originLon: originLon, originLat: originLat);
@@ -367,27 +383,34 @@ namespace Quadradinho.Editor
 
             Bounds mapBounds = ComputeRoadsBounds(roads);
 
-            // 1. Load cached offline 41x41 elevation grid & create smoothed 129x129 Unity Terrain
-            LuandaElevationFetcher.ElevationGridData elevationGrid = LuandaElevationFetcher.LoadOfflineOrFallback();
+            // 1. Load offline elevation grid (skipped for FlatBase land heights) & create 513x513 Unity Terrain
+            LuandaElevationFetcher.ElevationGridData elevationGrid = reliefMode == MapReliefMode.FlatBase
+                ? null
+                : LuandaElevationFetcher.LoadOfflineOrFallback();
             LuandaCoastlineAndHorizonBuilder.TerrainHeightContext terrainCtx =
                 LuandaCoastlineAndHorizonBuilder.CreateSmoothedTerrain(
-                    mapBounds, elevationGrid, originLon, originLat, worldScale, effectiveVerticalScale);
+                    mapBounds, elevationGrid, originLon, originLat, worldScale, effectiveVerticalScale, reliefMode);
 
-            // 2. Sanitize micro-segments (<25m / <40m approaches), unify shared (round(X*2), round(Z*2), layer) junction nodes, and solve <= 8% slopes
+            // 2. Sanitize & solve road elevations according to MapReliefMode (FlatBase => strict Y=0.00f everywhere)
             LuandaRoadReliefSolverAndStructures.SanitizationSummary sanitization =
-                LuandaRoadReliefSolverAndStructures.SolveRoadElevations(roads, terrainCtx, maxRoadGrade);
+                LuandaRoadReliefSolverAndStructures.SolveRoadElevations(
+                    roads, terrainCtx, maxRoadGrade, reliefMode);
 
-            // 3. Carve/flatten Terrain (roadY - 0.25m, +2.5m margin, 6m linear feathering) + quad safety clamp
-            LuandaCoastlineAndHorizonBuilder.CarveTerrainUnderRoads(terrainCtx, roads);
+            // 3. Carve/flatten Terrain under roads ONLY when relief is active (unnecessary in FlatBase)
+            if (reliefMode != MapReliefMode.FlatBase)
+            {
+                LuandaCoastlineAndHorizonBuilder.CarveTerrainUnderRoads(terrainCtx, roads);
+            }
 
             // 4. Build coastal seawall & western BayWater tracking final coastal relief
             LuandaCoastlineAndHorizonBuilder.BuildBayWaterAndSeawall(terrainCtx, mats.BayWater, mats.Curb);
 
-            // 5. Generate 3D road deck/curb/lane meshes & viaduct/tunnel concrete structures
+            // 5. Generate 3D road deck/curb/lane meshes & viaduct/tunnel concrete structures (skipped in FlatBase/SmoothRelief)
             int meshChunks = 0;
-            BuildRoadNetwork(roads, mats, out int trunkPrimary, out int secondary, out int tertiary, out int unpavedCount, out SplineContainer[] trafficSplines, ref meshChunks);
+            BuildRoadNetwork(roads, mats, reliefMode, out int trunkPrimary, out int secondary, out int tertiary, out int unpavedCount, out SplineContainer[] trafficSplines, ref meshChunks);
             LuandaRoadReliefSolverAndStructures.StructuresBuildReport structReport =
-                LuandaRoadReliefSolverAndStructures.BuildBridgesAndTunnels(roads, terrainCtx, mats);
+                LuandaRoadReliefSolverAndStructures.BuildBridgesAndTunnels(
+                    roads, terrainCtx, mats, reliefMode);
 
             // 6. Build diegetic construction roadblocks (CircuitBorders_Temp) & sloped Ghost Roads
             LuandaCircuitBoundariesBuilder.BoundariesBuildReport boundariesReport =
@@ -451,36 +474,41 @@ namespace Quadradinho.Editor
 
             Quaternion spawnRot = hiaceGo != null ? hiaceGo.transform.rotation : Quaternion.identity;
             Vector3 spawnPos = hiaceGo != null ? hiaceGo.transform.position : Vector3.zero;
+            float minElev = reliefMode == MapReliefMode.FlatBase ? GroundElevationY : elevationGrid.MinElevationMeters;
+            float maxElev = reliefMode == MapReliefMode.FlatBase ? GroundElevationY : elevationGrid.MaxElevationMeters;
+            string elevSource = reliefMode == MapReliefMode.FlatBase ? "FlatBase (Y=-0.10m)" : elevationGrid.Source;
             var report = new RealMapBuildReport(
                 roads.Count, trunkPrimary, secondary, tertiary, unpavedCount,
                 meshChunks, buildingCount, spawnPos, spawnRot, hiaceSnap.RoadName,
                 boundariesReport.TotalBarrierGates,
                 boundariesReport.GhostRoadCount,
                 horizonSummary.BackdropDrawCallsAdded,
-                elevationGrid.MinElevationMeters,
-                elevationGrid.MaxElevationMeters,
-                elevationGrid.Source,
+                minElev,
+                maxElev,
+                elevSource,
                 structReport.ViaductCount,
                 structReport.TunnelCount,
                 structReport.PillarCount);
 
             Debug.Log(
-                $"[Quadradinho] 03_Luanda_RealMap gerado: {roads.Count} estradas, {meshChunks} chunks, " +
-                $"relevo [{elevationGrid.Source}] {elevationGrid.MinElevationMeters:F1}m..{elevationGrid.MaxElevationMeters:F1}m (VerticalScale={effectiveVerticalScale:F2}, MaxGrade={maxRoadGrade:P0}), " +
+                $"[Quadradinho] 03_Luanda_RealMap gerado ({reliefMode}): {roads.Count} estradas, {meshChunks} chunks, " +
+                $"relevo [{elevSource}] {minElev:F2}m..{maxElev:F2}m (VerticalScale={effectiveVerticalScale:F2}, MaxGrade={maxRoadGrade:P0}), " +
                 $"{structReport.ViaductCount} viadutos / {structReport.TunnelCount} túneis / {structReport.PillarCount} pilares, " +
                 $"{buildingCount} edifícios blockout, {boundariesReport.TotalBarrierGates} barreiras, {boundariesReport.GhostRoadCount} Ghost Roads, " +
                 $"+{horizonSummary.BackdropDrawCallsAdded} draw calls backdrop. Spawn Hiace em '{hiaceSnap.RoadName}' ({spawnPos}).");
 
-            ValidateAndLogRoadTerrainMetrics(terrainCtx, roads, sanitization);
+            ValidateAndLogRoadTerrainMetrics(terrainCtx, roads, sanitization, reliefMode);
             return report;
         }
 
         private static void ValidateAndLogRoadTerrainMetrics(
             LuandaCoastlineAndHorizonBuilder.TerrainHeightContext terrainCtx,
             List<RoadFeatureData> roads,
-            LuandaRoadReliefSolverAndStructures.SanitizationSummary sanitization)
+            LuandaRoadReliefSolverAndStructures.SanitizationSummary sanitization,
+            MapReliefMode reliefMode)
         {
             if (terrainCtx == null || terrainCtx.TerrainComponent == null) return;
+            bool enableGradeSeparatedStructures = reliefMode == MapReliefMode.ReliefWithStructures;
 
             int res = terrainCtx.Resolution;
             float minX = terrainCtx.LandBounds.min.x;
@@ -502,7 +530,7 @@ namespace Quadradinho.Editor
                     float h = terrainCtx.WorldHeights[gz, gx];
                     if (h < terrainMinY) terrainMinY = h;
                     if (h > terrainMaxY) terrainMaxY = h;
-                    if (LuandaCoastlineAndHorizonBuilder.SignedLandDistance(wx, wz) > -1.0f)
+                    if (LuandaCoastlineAndHorizonBuilder.SignedLandDistance(wx, wz) >= 0.8f)
                     {
                         if (h < landMinY) landMinY = h;
                         if (h > landMaxY) landMaxY = h;
@@ -512,36 +540,87 @@ namespace Quadradinho.Editor
 
             Terrain ter = terrainCtx.TerrainComponent;
             float terBaseY = ter.transform.position.y;
-            int totalNodesChecked = 0;
+            int totalProbesChecked = 0;
             int nodesBelowTerrain = 0;
             float worstMargin = float.MaxValue;
+            float maxActualGrade = 0f;
+            string maxGradeRoadName = string.Empty;
+
+            void CheckProbe(Vector3 probe)
+            {
+                float sampledY = ter.SampleHeight(probe) + terBaseY;
+                float margin = probe.y - sampledY;
+                if (margin < worstMargin) worstMargin = margin;
+                if (probe.y < sampledY) nodesBelowTerrain++;
+                totalProbesChecked++;
+            }
 
             for (int r = 0; r < roads.Count; r++)
             {
                 RoadFeatureData road = roads[r];
-                if (road.IsBridge || road.Layer > 0) continue;
                 Vector3[] pts = road.Points;
-                for (int i = 0; i < pts.Length; i++)
+                if (pts == null || pts.Length < 2) continue;
+
+                bool hasOffsets = road.StructureOffsets != null && road.StructureOffsets.Length == pts.Length;
+                float halfW = road.WidthMeters * 0.5f;
+
+                for (int i = 0; i < pts.Length - 1; i++)
                 {
-                    Vector3 p = pts[i];
-                    float sampledY = ter.SampleHeight(p) + terBaseY;
-                    float margin = p.y - sampledY;
-                    if (margin < worstMargin) worstMargin = margin;
-                    if (p.y < sampledY) nodesBelowTerrain++;
-                    totalNodesChecked++;
+                    Vector3 a = pts[i];
+                    Vector3 b = pts[i + 1];
+                    float len2D = Vector2.Distance(new Vector2(a.x, a.z), new Vector2(b.x, b.z));
+                    if (len2D > 0.001f)
+                    {
+                        float segGrade = Mathf.Abs(b.y - a.y) / len2D;
+                        if (segGrade > maxActualGrade)
+                        {
+                            maxActualGrade = segGrade;
+                            maxGradeRoadName = road.RoadName;
+                        }
+                    }
+
+                    float offA = hasOffsets ? road.StructureOffsets[i] : 0f;
+                    float offB = hasOffsets ? road.StructureOffsets[i + 1] : 0f;
+                    int steps = Mathf.Max(1, Mathf.CeilToInt(len2D / 3.0f));
+                    Vector3 flatDir = len2D > 0.001f
+                        ? new Vector3(b.x - a.x, 0f, b.z - a.z).normalized
+                        : Vector3.forward;
+                    Vector3 right = new Vector3(flatDir.z, 0f, -flatDir.x);
+
+                    for (int s = 0; s <= steps; s++)
+                    {
+                        if (i > 0 && s == 0) continue;
+                        float t = (float)s / steps;
+                        Vector3 center = Vector3.Lerp(a, b, t);
+                        float off = Mathf.Lerp(offA, offB, t);
+                        if (enableGradeSeparatedStructures && off > 0.25f) continue;
+
+                        CheckProbe(center);
+                        CheckProbe(center - right * halfW);
+                        CheckProbe(center + right * halfW);
+                    }
                 }
             }
 
             string summary =
-                $"[Quadradinho] Validação Geométrica 03_Luanda_RealMap: " +
+                $"[Quadradinho] Validação Geométrica 03_Luanda_RealMap ({reliefMode}): " +
                 $"TerrainY=[{terrainMinY:F2}m..{terrainMaxY:F2}m] (terra [{landMinY:F2}m..{landMaxY:F2}m]), " +
-                $"Viadutos reais mantidos={sanitization.RealViaductsKept} (túneis mantidos={sanitization.RealTunnelsKept}), " +
-                $"Micro-segmentos nivelados={sanitization.TotalLeveledToSurface} (pontes={sanitization.MicroBridgesLeveled}, túneis={sanitization.MicroTunnelsLeveled + sanitization.UnsafeTunnelsLeveled}), " +
-                $"Nós abaixo do terreno (Y_road < Terrain.SampleHeight)={nodesBelowTerrain}/{totalNodesChecked} (margem mínima={worstMargin:F3}m).";
+                $"FlatJunctionPads={sanitization.FlattenedJunctionPadCount} (vértices={sanitization.JunctionPadVerticesCount}, fundidos={sanitization.MergedVerticesCount}, linksT={sanitization.RigidTJunctionLinksCount}), " +
+                $"Desvio máx |Y_road - Y_terrain_precarve|={sanitization.MaxRoadPreCarveDeviationMeters:F3}m, " +
+                $"GeoJSON estritos={sanitization.QualifiedStrictWays}/{sanitization.RawBridgeWays + sanitization.RawTunnelWays} " +
+                $"(bridges={sanitization.RawBridgeWays}, tunnels={sanitization.RawTunnelWays}), " +
+                $"Mantidos: viadutos={sanitization.RealViaductsKept} / túneis={sanitization.RealTunnelsKept}, " +
+                $"Nivelados={sanitization.TotalLeveledToSurface} (pontes={sanitization.MicroBridgesLeveled}, túneis={sanitization.MicroTunnelsLeveled}, rampas={sanitization.UnsafeApproachLeveled}), " +
+                $"Declive máx={maxActualGrade * 100f:F2}% ('{maxGradeRoadName}'), " +
+                $"Sondas @3m (centro+bordas) abaixo do terreno={nodesBelowTerrain}/{totalProbesChecked} (margem mínima={worstMargin:F3}m).";
 
             if (nodesBelowTerrain > 0)
             {
                 Debug.LogError(summary);
+            }
+            else if (!enableGradeSeparatedStructures && maxActualGrade > 0.080f)
+            {
+                Debug.LogWarning(summary);
             }
             else
             {
@@ -792,7 +871,17 @@ namespace Quadradinho.Editor
 
         internal static float ResolveHierarchySurfaceOffset(RoadHierarchyGroup hierarchy, bool isRoundabout)
         {
-            return (isRoundabout || hierarchy == RoadHierarchyGroup.TrunkPrimary) ? 0.015f : 0f;
+            if (isRoundabout || hierarchy == RoadHierarchyGroup.TrunkPrimary)
+            {
+                return 0.024f;
+            }
+
+            if (hierarchy == RoadHierarchyGroup.Secondary)
+            {
+                return 0.012f;
+            }
+
+            return 0f;
         }
 
         internal static Quaternion ComputeSlopeAlignedRotation(Vector3 tangentForward)
@@ -808,6 +897,7 @@ namespace Quadradinho.Editor
         private static void BuildRoadNetwork(
             List<RoadFeatureData> roads,
             MaterialsBundle mats,
+            MapReliefMode reliefMode,
             out int trunkPrimaryCount,
             out int secondaryCount,
             out int tertiaryCount,
@@ -815,6 +905,9 @@ namespace Quadradinho.Editor
             out SplineContainer[] trafficSplineContainers,
             ref int meshChunkCount)
         {
+            bool enableGradeSeparatedStructures = reliefMode == MapReliefMode.ReliefWithStructures;
+            float baseGroundSkirtDrop = reliefMode == MapReliefMode.FlatBase ? 0.25f : 1.10f;
+
             trunkPrimaryCount = 0;
             secondaryCount = 0;
             tertiaryCount = 0;
@@ -841,7 +934,9 @@ namespace Quadradinho.Editor
             var curbChunks = new Dictionary<RoadHierarchyGroup, ChunkAccumulator>();
             var laneLineChunks = new Dictionary<RoadHierarchyGroup, ChunkAccumulator>();
 
-            Dictionary<LuandaRoadReliefSolverAndStructures.SpatialNodeKey2D, int> junctionDegreeMap = BuildRoadJunctionDegrees(roads);
+            Dictionary<LuandaRoadReliefSolverAndStructures.GraphNodeKey, int> junctionDegreeMap =
+                BuildRoadJunctionDegrees(roads, enableGradeSeparatedStructures);
+            (float minX, float maxX, float minZ, float maxZ)[] roadBoundsXZ = BuildRoadBoundsXZ(roads);
 
             foreach (RoadHierarchyGroup grp in Enum.GetValues(typeof(RoadHierarchyGroup)))
             {
@@ -880,12 +975,14 @@ namespace Quadradinho.Editor
                 spline.Closed = false;
                 splineContainers[road.Hierarchy].splines.Add(spline);
 
-                // 2. Build visual deck (+0.015f micro-offset ONLY on Primary/Trunk renderer + -0.65m vertical skirt)
+                // 2. Build visual deck (+0.024f/+0.012f/0.000f hierarchy offset + 0.25m skirt in FlatBase on ground, 0m on active viaducts)
                 //    AND collider deck at exact consensual shared Y (0 junction step in physics!)
+                int activeLayer = ResolveActiveRoadLayer(road, enableGradeSeparatedStructures);
+                float deckSkirtDrop = activeLayer > 0 ? 0f : baseGroundSkirtDrop;
                 float visualOffset = ResolveHierarchySurfaceOffset(road.Hierarchy, road.IsRoundabout);
                 Mesh visualDeckMesh = BuildRibbonMesh(
                     road.Points, road.WidthMeters, road.WidthMeters * 0.25f, 6f,
-                    skirtDropMeters: 0.65f, visualYOffset: visualOffset);
+                    skirtDropMeters: deckSkirtDrop, visualYOffset: visualOffset);
                 Mesh colliderDeckMesh = BuildRibbonMesh(
                     road.Points, road.WidthMeters, road.WidthMeters * 0.25f, 6f,
                     skirtDropMeters: 0f, visualYOffset: 0f);
@@ -921,10 +1018,11 @@ namespace Quadradinho.Editor
                     UnityEngine.Object.DestroyImmediate(colliderDeckMesh);
                 }
 
-                // 3. Build leveled concrete curbs (-0.65m skirt) retracted 2.5m from junctions (degree >= 3)
+                // 3. Build decorative concrete curbs (no MeshCollider) retracted from junctions (degree >= 3)
                 Mesh curbMesh = BuildCurbMeshes(
                     road.Points, road.WidthMeters, curbWidth: CurbWidthMeters,
-                    road.StructureOffsets, roads, rIdx, junctionDegreeMap, visualOffset);
+                    road.StructureOffsets, roads, rIdx, junctionDegreeMap, visualOffset, activeLayer,
+                    skirtDropMeters: baseGroundSkirtDrop, roadBoundsXZ: roadBoundsXZ);
                 if (curbMesh != null && curbMesh.vertexCount > 0)
                 {
                     AddMeshWithChunkFlush(
@@ -932,17 +1030,17 @@ namespace Quadradinho.Editor
                         groupRoots[road.Hierarchy],
                         $"CurbMesh_{road.Hierarchy}",
                         mats.Curb,
-                        withCollider: true,
+                        withCollider: false,
                         attachSurfaceTag: false,
                         ref meshChunkCount);
                 }
 
-                // 4. Center dashed lane markings on trunk / primary / secondary
+                // 4. Center dashed lane markings on trunk / primary / secondary (+0.008f above visual mesh)
                 bool drawsCenterLine = road.Highway == "trunk" || road.Highway == "primary" || road.Highway == "secondary";
                 if (drawsCenterLine)
                 {
                     Mesh dashMesh = BuildCenterDashLinesMesh(
-                        road.Points, dashWidth: 0.22f, dashLength: 3.2f, gapLength: 4.3f, verticalOffset: visualOffset + 0.01f);
+                        road.Points, dashWidth: 0.22f, dashLength: 3.2f, gapLength: 4.3f, verticalOffset: visualOffset + 0.008f);
                     if (dashMesh != null && dashMesh.vertexCount > 0)
                     {
                         AddMeshWithChunkFlush(
@@ -979,7 +1077,7 @@ namespace Quadradinho.Editor
             {
                 FlushChunkAccumulator(
                     curbChunks[grp], groupRoots[grp], $"CurbMesh_{grp}",
-                    mats.Curb, withCollider: true, attachSurfaceTag: false, ref meshChunkCount);
+                    mats.Curb, withCollider: false, attachSurfaceTag: false, ref meshChunkCount);
                 FlushChunkAccumulator(
                     laneLineChunks[grp], groupRoots[grp], $"LaneLineMesh_{grp}",
                     mats.LaneLine, withCollider: false, attachSurfaceTag: false, ref meshChunkCount);
@@ -992,17 +1090,40 @@ namespace Quadradinho.Editor
             };
         }
 
-        private static Dictionary<LuandaRoadReliefSolverAndStructures.SpatialNodeKey2D, int> BuildRoadJunctionDegrees(
-            IReadOnlyList<RoadFeatureData> roads)
+        private static int ResolveActiveRoadLayer(RoadFeatureData road, bool enableGradeSeparatedStructures)
         {
-            var deg = new Dictionary<LuandaRoadReliefSolverAndStructures.SpatialNodeKey2D, int>(4096);
+            if (!enableGradeSeparatedStructures)
+            {
+                return 0;
+            }
+
+            if (road.StructureOffsets != null)
+            {
+                for (int i = 0; i < road.StructureOffsets.Length; i++)
+                {
+                    if (Mathf.Abs(road.StructureOffsets[i]) > 0.10f)
+                    {
+                        return LuandaRoadReliefSolverAndStructures.ResolveEffectiveLayer(road);
+                    }
+                }
+            }
+
+            return 0;
+        }
+
+        private static Dictionary<LuandaRoadReliefSolverAndStructures.GraphNodeKey, int> BuildRoadJunctionDegrees(
+            IReadOnlyList<RoadFeatureData> roads,
+            bool enableGradeSeparatedStructures)
+        {
+            var deg = new Dictionary<LuandaRoadReliefSolverAndStructures.GraphNodeKey, int>(4096);
             for (int r = 0; r < roads.Count; r++)
             {
                 Vector3[] pts = roads[r].Points;
                 if (pts == null || pts.Length < 2) continue;
+                int layer = ResolveActiveRoadLayer(roads[r], enableGradeSeparatedStructures);
                 for (int i = 0; i < pts.Length; i++)
                 {
-                    var key = new LuandaRoadReliefSolverAndStructures.SpatialNodeKey2D(pts[i]);
+                    var key = new LuandaRoadReliefSolverAndStructures.GraphNodeKey(pts[i], layer);
                     int contrib = (i == 0 || i == pts.Length - 1) ? 1 : 2;
                     deg[key] = deg.TryGetValue(key, out int cur) ? (cur + contrib) : contrib;
                 }
@@ -1045,9 +1166,10 @@ namespace Quadradinho.Editor
         {
             if (acc.PendingMeshes.Count == 0) return;
 
+            bool hasSeparateColliderMeshes = withCollider && acc.PendingColliderMeshes.Count == acc.PendingMeshes.Count;
             Mesh combinedVisual = CombineAndSaveMesh(acc.PendingMeshes, $"{chunkPrefix}_{chunkCounter:00}");
             Mesh combinedCollider = combinedVisual;
-            if (withCollider && acc.PendingColliderMeshes.Count == acc.PendingMeshes.Count)
+            if (hasSeparateColliderMeshes)
             {
                 combinedCollider = CombineAndSaveMesh(acc.PendingColliderMeshes, $"{chunkPrefix}_{chunkCounter:00}_Col");
             }
@@ -1235,13 +1357,17 @@ namespace Quadradinho.Editor
             float[] structureOffsets = null,
             IReadOnlyList<RoadFeatureData> allRoads = null,
             int selfRoadIndex = -1,
-            Dictionary<LuandaRoadReliefSolverAndStructures.SpatialNodeKey2D, int> junctionDegreeMap = null,
-            float visualYOffset = 0f)
+            Dictionary<LuandaRoadReliefSolverAndStructures.GraphNodeKey, int> junctionDegreeMap = null,
+            float visualYOffset = 0f,
+            int roadLayer = 0,
+            float skirtDropMeters = 0.65f,
+            IReadOnlyList<(float minX, float maxX, float minZ, float maxZ)> roadBoundsXZ = null)
         {
             if (points == null || points.Length < 2) return null;
 
-            const float junctionSetbackMeters = 2.5f;
-            ResampleForJunctionSetback(points, structureOffsets, junctionDegreeMap, junctionSetbackMeters,
+            float junctionSetbackMeters = Mathf.Max(4.5f, roadWidth * 0.5f + 1.5f);
+            ResampleForJunctionSetback(
+                points, structureOffsets, junctionDegreeMap, roadLayer, junctionSetbackMeters,
                 out Vector3[] curbPts, out float[] curbOffsets, out bool[] nearJunctionSeg);
 
             int count = curbPts.Length;
@@ -1249,7 +1375,7 @@ namespace Quadradinho.Editor
             float halfRoad = roadWidth * 0.5f;
             float outerOffset = halfRoad + curbWidth;
             float skirtOffset = outerOffset + 0.55f;
-            const float skirtDrop = 0.65f;
+            float skirtDrop = Mathf.Max(0.05f, skirtDropMeters);
 
             var verts = new List<Vector3>(count * 8);
             var normals = new List<Vector3>(count * 8);
@@ -1283,7 +1409,13 @@ namespace Quadradinho.Editor
                         Vector3 edgeA = curbPts[i] + unitMiters[i] * (side * (halfRoad + curbWidth * 0.45f));
                         Vector3 edgeB = curbPts[i + 1] + unitMiters[i + 1] * (side * (halfRoad + curbWidth * 0.45f));
                         Vector3 midCurb = 0.5f * (edgeA + edgeB);
-                        if (IsPointOverlappedBySameLevelRoad(midCurb, allRoads, selfRoadIndex))
+                        Vector3 outerMid = 0.5f * (
+                            (curbPts[i] + unitMiters[i] * (side * outerOffset)) +
+                            (curbPts[i + 1] + unitMiters[i + 1] * (side * outerOffset)));
+                        if (IsPointOverlappedBySameLevelRoad(midCurb, allRoads, selfRoadIndex, roadBoundsXZ) ||
+                            IsPointOverlappedBySameLevelRoad(edgeA, allRoads, selfRoadIndex, roadBoundsXZ) ||
+                            IsPointOverlappedBySameLevelRoad(edgeB, allRoads, selfRoadIndex, roadBoundsXZ) ||
+                            IsPointOverlappedBySameLevelRoad(outerMid, allRoads, selfRoadIndex, roadBoundsXZ))
                         {
                             continue;
                         }
@@ -1422,7 +1554,8 @@ namespace Quadradinho.Editor
         private static void ResampleForJunctionSetback(
             Vector3[] points,
             float[] structureOffsets,
-            Dictionary<LuandaRoadReliefSolverAndStructures.SpatialNodeKey2D, int> junctionDegreeMap,
+            Dictionary<LuandaRoadReliefSolverAndStructures.GraphNodeKey, int> junctionDegreeMap,
+            int roadLayer,
             float setbackMeters,
             out Vector3[] resampledPts,
             out float[] resampledOffsets,
@@ -1442,7 +1575,7 @@ namespace Quadradinho.Editor
             for (int i = 0; i < count; i++)
             {
                 if (i > 0) rawArc[i] = rawArc[i - 1] + Vector3.Distance(points[i - 1], points[i]);
-                if (junctionDegreeMap.TryGetValue(new LuandaRoadReliefSolverAndStructures.SpatialNodeKey2D(points[i]), out int deg) && deg >= 3)
+                if (junctionDegreeMap.TryGetValue(new LuandaRoadReliefSolverAndStructures.GraphNodeKey(points[i], roadLayer), out int deg) && deg >= 3)
                 {
                     junctionArcs.Add(rawArc[i]);
                 }
@@ -1522,10 +1655,33 @@ namespace Quadradinho.Editor
             }
         }
 
+        private static (float minX, float maxX, float minZ, float maxZ)[] BuildRoadBoundsXZ(
+            IReadOnlyList<RoadFeatureData> roads)
+        {
+            var bounds = new (float minX, float maxX, float minZ, float maxZ)[roads.Count];
+            for (int r = 0; r < roads.Count; r++)
+            {
+                Vector3[] pts = roads[r].Points;
+                if (pts == null || pts.Length == 0) continue;
+                float minX = float.MaxValue, maxX = float.MinValue;
+                float minZ = float.MaxValue, maxZ = float.MinValue;
+                for (int i = 0; i < pts.Length; i++)
+                {
+                    if (pts[i].x < minX) minX = pts[i].x;
+                    if (pts[i].x > maxX) maxX = pts[i].x;
+                    if (pts[i].z < minZ) minZ = pts[i].z;
+                    if (pts[i].z > maxZ) maxZ = pts[i].z;
+                }
+                bounds[r] = (minX, maxX, minZ, maxZ);
+            }
+            return bounds;
+        }
+
         internal static bool IsPointOverlappedBySameLevelRoad(
             Vector3 probe,
             IReadOnlyList<RoadFeatureData> allRoads,
-            int selfRoadIndex)
+            int selfRoadIndex,
+            IReadOnlyList<(float minX, float maxX, float minZ, float maxZ)> roadBoundsXZ = null)
         {
             Vector2 p2 = new Vector2(probe.x, probe.z);
             for (int r = 0; r < allRoads.Count; r++)
@@ -1533,6 +1689,17 @@ namespace Quadradinho.Editor
                 if (r == selfRoadIndex) continue;
                 RoadFeatureData other = allRoads[r];
                 float otherHalf = other.WidthMeters * 0.5f;
+                float pad = otherHalf + 0.05f;
+                if (roadBoundsXZ != null)
+                {
+                    var b = roadBoundsXZ[r];
+                    if (probe.x < b.minX - pad || probe.x > b.maxX + pad ||
+                        probe.z < b.minZ - pad || probe.z > b.maxZ + pad)
+                    {
+                        continue;
+                    }
+                }
+
                 Vector3[] oPts = other.Points;
                 for (int i = 0; i < oPts.Length - 1; i++)
                 {
@@ -1545,7 +1712,7 @@ namespace Quadradinho.Editor
                     if (Mathf.Abs(closest.y - probe.y) > 0.45f) continue;
 
                     float distXZ = Vector2.Distance(p2, new Vector2(closest.x, closest.z));
-                    if (distXZ < otherHalf + 0.05f)
+                    if (distXZ < pad)
                     {
                         return true;
                     }
@@ -1645,7 +1812,7 @@ namespace Quadradinho.Editor
 
                 avg.Normalize();
                 float dot = Mathf.Max(0.55f, Vector3.Dot(avg, nNext));
-                float scale = Mathf.Min(1.75f, 1f / dot);
+                float scale = Mathf.Min(1.25f, 1f / dot);
                 return avg * (halfWidth * scale);
             }
 
