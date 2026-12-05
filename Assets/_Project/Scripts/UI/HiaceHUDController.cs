@@ -71,6 +71,7 @@ namespace Quadradinho.UI
 
         private PanelRenderer _panelRenderer;
         private int _lastReloadVersion = -1;
+        private bool _isLoadingGarageScene;
 
         private VisualElement _safeAreaContainer;
         private VisualElement _leftTouchCluster;
@@ -146,6 +147,7 @@ namespace Quadradinho.UI
 
         public VisualElement Root { get; private set; }
         public bool TouchControlsVisible => _touchVisible;
+        public string GarageSceneName => garageSceneName;
 
         private void Awake()
         {
@@ -165,6 +167,7 @@ namespace Quadradinho.UI
             }
 
             _lastReloadVersion = -1;
+            _isLoadingGarageScene = false;
             _panelRenderer.RegisterUIReloadCallback(OnUIReload);
         }
 
@@ -585,13 +588,30 @@ namespace Quadradinho.UI
 
         private void HandleGarageClicked()
         {
-            if (Application.CanStreamedLevelBeLoaded(garageSceneName))
+            if (_isLoadingGarageScene)
             {
-                SceneManager.LoadScene(garageSceneName);
+                return;
             }
-            else
+
+            if (string.IsNullOrWhiteSpace(garageSceneName) || !Application.CanStreamedLevelBeLoaded(garageSceneName))
             {
+                Debug.LogError(
+                    $"[Quadradinho] A cena da garagem '{garageSceneName}' não está incluída nem activa no Build Profile / EditorBuildSettings.");
                 HandleStopNotice($"Garagem '{garageSceneName}' disponível via EditorBuildSettings.");
+                return;
+            }
+
+            _isLoadingGarageScene = true;
+            _garageButton?.SetEnabled(false);
+            _closureGoGarageBtn?.SetEnabled(false);
+
+            AsyncOperation loadOperation = SceneManager.LoadSceneAsync(garageSceneName, LoadSceneMode.Single);
+            if (loadOperation == null)
+            {
+                _isLoadingGarageScene = false;
+                _garageButton?.SetEnabled(true);
+                _closureGoGarageBtn?.SetEnabled(true);
+                Debug.LogError($"[Quadradinho] Falha ao iniciar LoadSceneAsync para '{garageSceneName}'.");
             }
         }
 

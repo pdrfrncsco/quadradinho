@@ -120,6 +120,7 @@
 }
 
 .cta-drive-btn {
+    min-height: 48px;
     background-color: var(--g-blue);
     color: var(--g-text);
     font-size: 15px;

@@ -707,24 +707,25 @@ namespace Quadradinho.Editor
                 }
             }
 
-            // 3. Only place legacy approximate cubes for landmarks NOT already replaced by real GeoJSON buildings
-            bool hasRealGeoBuildings = geoReport.RealBuildingsExtruded > 0;
-            if (!geoReport.BuiltFortalezaSaoMiguel && !hasRealGeoBuildings)
+            // 3. Guarantee every iconic Luanda landmark spawns via fallback if its GeoJSON footprint was skipped
+            if (!geoReport.BuiltFortalezaSaoMiguel)
             {
                 PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(-390f, 270f), sizeX: 28f, sizeZ: 28f, yawDeg: -22f, maxSearch: 140f, AppendFortalezaSaoMiguel);
             }
-            if (!geoReport.BuiltBna && !hasRealGeoBuildings)
+            if (!geoReport.BuiltBna)
             {
                 PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(-165f, 218f), sizeX: 28f, sizeZ: 18f, yawDeg: 18f, maxSearch: 140f, AppendBancoNacionalDeAngola);
             }
-            if (!geoReport.BuiltSagradaFamilia && !hasRealGeoBuildings)
+            if (!geoReport.BuiltSagradaFamilia)
             {
                 PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(229f, -214f), sizeX: 22f, sizeZ: 28f, yawDeg: 0f, maxSearch: 150f, AppendIgrejaSagradaFamilia);
             }
-            if (!geoReport.BuiltAssembleiaNacional && !hasRealGeoBuildings)
+            if (!geoReport.BuiltAssembleiaNacional)
             {
                 PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(-211f, -191f), sizeX: 30f, sizeZ: 22f, yawDeg: 12f, maxSearch: 160f, AppendAssembleiaNacional);
             }
+
+            bool hasRealGeoBuildings = geoReport.RealBuildingsExtruded > 0;
             if (!hasRealGeoBuildings)
             {
                 PlaceLandmarkSafe(ctx, reservedAreas, new Vector2(-110f, 160f), sizeX: 22f, sizeZ: 22f, yawDeg: 20f, maxSearch: 140f, AppendTorreVidroBaia);

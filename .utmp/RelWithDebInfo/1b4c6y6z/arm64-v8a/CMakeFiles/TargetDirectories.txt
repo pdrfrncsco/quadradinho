@@ -1,0 +1,8 @@
+C:/ndeascloud/games/quadradinho/quadradinho/.utmp/RelWithDebInfo/1b4c6y6z/arm64-v8a/CMakeFiles/edit_cache.dir
+C:/ndeascloud/games/quadradinho/quadradinho/.utmp/RelWithDebInfo/1b4c6y6z/arm64-v8a/CMakeFiles/rebuild_cache.dir
+C:/ndeascloud/games/quadradinho/quadradinho/.utmp/RelWithDebInfo/1b4c6y6z/arm64-v8a/GameActivity/CMakeFiles/game.dir
+C:/ndeascloud/games/quadradinho/quadradinho/.utmp/RelWithDebInfo/1b4c6y6z/arm64-v8a/GameActivity/CMakeFiles/edit_cache.dir
+C:/ndeascloud/games/quadradinho/quadradinho/.utmp/RelWithDebInfo/1b4c6y6z/arm64-v8a/GameActivity/CMakeFiles/rebuild_cache.dir
+C:/ndeascloud/games/quadradinho/quadradinho/.utmp/RelWithDebInfo/1b4c6y6z/arm64-v8a/FramePacing/CMakeFiles/swappywrapper.dir
+C:/ndeascloud/games/quadradinho/quadradinho/.utmp/RelWithDebInfo/1b4c6y6z/arm64-v8a/FramePacing/CMakeFiles/edit_cache.dir
+C:/ndeascloud/games/quadradinho/quadradinho/.utmp/RelWithDebInfo/1b4c6y6z/arm64-v8a/FramePacing/CMakeFiles/rebuild_cache.dir

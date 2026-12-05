@@ -1,0 +1,12 @@
+# ninja log v5
+130	790	8181828429366884	FramePacing/CMakeFiles/swappywrapper.dir/UnitySwappyWrapper.cpp.o	17e5d7e4d9c1a95c
+793	1087	8181828432015511	C:/ndeascloud/games/quadradinho/quadradinho/Library/Bee/Android/Prj/IL2CPP/Gradle/unityLibrary/build/intermediates/cxx/RelWithDebInfo/1b4c6y6z/obj/arm64-v8a/libswappywrapper.so	85236a3c5d1ec531
+39	2619	8181828447569487	GameActivity/CMakeFiles/game.dir/UGAInputKeyEvent.cpp.o	bede86a14b56e869
+88	2673	8181828448126250	GameActivity/CMakeFiles/game.dir/UGAEntry.cpp.o	4246a4d1bfb9e6db
+2	2699	8181828448341874	GameActivity/CMakeFiles/game.dir/UGAConfiguration.cpp.o	8ad3338840c39a71
+100	2714	8181828448475631	GameActivity/CMakeFiles/game.dir/UGAInputMotionEvent.cpp.o	d8d191ed4ebb5d82
+28	2820	8181828449593499	GameActivity/CMakeFiles/game.dir/UGADebug.cpp.o	6041232821139ad6
+113	3051	8181828451978343	GameActivity/CMakeFiles/game.dir/UGASoftKeyboard.cpp.o	d70a2d77f7f7bc7c
+54	3074	8181828452143984	GameActivity/CMakeFiles/game.dir/UGAInput.cpp.o	5916dbc6e3cde0db
+13	3193	8181828453402292	GameActivity/CMakeFiles/game.dir/UGAApplication.cpp.o	81bcb25f36cb1783
+3193	3324	8181828454737945	C:/ndeascloud/games/quadradinho/quadradinho/Library/Bee/Android/Prj/IL2CPP/Gradle/unityLibrary/build/intermediates/cxx/RelWithDebInfo/1b4c6y6z/obj/arm64-v8a/libgame.so	7513c7c6af9710b6

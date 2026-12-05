@@ -1,0 +1,11 @@
+﻿<Solution>
+  <Project Path="Quadradinho.Economy.csproj" />
+  <Project Path="Quadradinho.Editor.csproj" />
+  <Project Path="Quadradinho.Core.csproj" />
+  <Project Path="Quadradinho.World.csproj" />
+  <Project Path="Quadradinho.VerticalSlice.Tests.csproj" />
+  <Project Path="Quadradinho.UI.csproj" />
+  <Project Path="Quadradinho.Networking.csproj" />
+  <Project Path="Quadradinho.Economy.Tests.csproj" />
+  <Project Path="Quadradinho.Vehicles.csproj" />
+</Solution>

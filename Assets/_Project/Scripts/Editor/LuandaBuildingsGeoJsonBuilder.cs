@@ -11,8 +11,8 @@ namespace Quadradinho.Editor
     /// <summary>
     /// Parses real Luanda OpenStreetMap GeoJSON footprints (<c>Assets/_Project/Data/Maps/luanda_buildings.geojson</c>),
     /// projects coordinates using the exact Mutamba origin and <c>WorldScale</c>, triangulates 2D polygons
-    /// via ear-clipping with automatic road recessing and anchored downhill foundations (<c>-3.5m</c>),
-    /// assigns height/material typologies compatible with URP High and Low_Legacy, and decorates iconic landmarks.
+    /// via strict ear-clipping (zero broken fan-fallback triangles), preserves iconic landmarks against
+    /// widened Unity avenues, and anchors downhill foundations (<c>-3.5m</c>).
     /// </summary>
     internal static class LuandaBuildingsGeoJsonBuilder
     {
@@ -23,7 +23,6 @@ namespace Quadradinho.Editor
         private const float MaxCampusBuildingAreaRealM2 = 15000f;
         private const float MinPolygonAreaWorldM2 = 2.0f;
         private const float FoundationDepthBelowMinTerrain = 3.5f;
-        private const float FlatSurfaceOffsetMeters = 0.04f;
         private const float PierTopAboveBayWater = 1.20f;
         private const float PierBottomBelowBayWater = 1.20f;
         private const float MinRecessClearanceMeters = 0.65f;
@@ -175,42 +174,51 @@ namespace Quadradinho.Editor
                     float worldArea = Mathf.Abs(signedArea);
                     float realAreaM2 = worldArea / scaleSq;
 
-                    // Drop huge unsubdivided campus/compound polygons except historic fortifications
                     string historicTag = GetProp(props, "historic");
                     bool isFort = historicTag == "fort" || historicTag == "castle" || historicTag == "fortress" ||
                                   landmarkKind == IconicLandmarkKind.FortalezaSaoMiguel;
-                    if (kind == GeoFeatureKind.RealBuilding && !isFort && realAreaM2 > MaxCampusBuildingAreaRealM2)
+                    if (kind == GeoFeatureKind.RealBuilding && !isFort && landmarkKind == IconicLandmarkKind.None && realAreaM2 > MaxCampusBuildingAreaRealM2)
                     {
                         report.SkippedGiantOrInvalidCount++;
                         continue;
                     }
 
-                    // Always reserve plazas/parks/buildings against generic blockout with 6m margin
                     ComputeCentroidAndBounds(cleaned, out Vector2 centroid, out float minTerY, out float maxTerY, ctx);
 
                     if (kind == GeoFeatureKind.FlatPlaza || kind == GeoFeatureKind.FlatParkOrPitch)
                     {
-                        // Keep real plazas/parks flat (+0.04m, no collider) and block generic houses inside them (+6m)
-                        ReservePolygonAndCenter(cleaned, centroid, 6.0f, reservedAreas, occupiedFootprints);
+                        // Always keep generic blockout houses out of real plazas/parks
+                        ReservePolygonAndCenter(cleaned, centroid, 5.0f, reservedAreas, occupiedFootprints);
+
+                        if (landmarkKind == IconicLandmarkKind.LargoIndependencia && !landmarkDetailAddedForFeature)
+                        {
+                            AddLargoIndependenciaMonument(ctx, centroid, reservedAreas);
+                            report.BuiltLargoIndependencia = true;
+                            report.LandmarkDetailsPlaced++;
+                            landmarkDetailAddedForFeature = true;
+                        }
+
+                        // Skip flat surface mesh if the plaza polygon overlaps any road or roundabout
+                        // (prevents giant grey/white triangles from cutting across sloped asphalt).
+                        if (ctx.SpatialIndex.DoesPolygonCrossRoadCenterline(cleaned) ||
+                            !ctx.SpatialIndex.IsPolygonClearOfRoads(cleaned, requiredEdgeMargin: 0.20f))
+                        {
+                            continue;
+                        }
 
                         Mesh flatMesh = BuildFlatDrapedPolygonMesh(
-                            cleaned, ctx, FlatSurfaceOffsetMeters, out bool usedFallback);
-                        if (usedFallback) report.EarClipFallbacksCount++;
+                            cleaned, minTerY - 0.03f, out bool usedFallback);
+                        if (usedFallback)
+                        {
+                            report.EarClipFallbacksCount++;
+                            continue;
+                        }
 
                         if (flatMesh != null)
                         {
                             Material mat = kind == GeoFeatureKind.FlatParkOrPitch ? ctx.Mats.FoliageGreen : ctx.Mats.Sidewalk;
                             ctx.AddMesh(flatMesh, mat, kind == GeoFeatureKind.FlatParkOrPitch ? "GeoPark" : "GeoPlaza", withCollider: false);
                             report.PlazasAndParksPlaced++;
-                        }
-
-                        if (landmarkKind == IconicLandmarkKind.LargoIndependencia && !landmarkDetailAddedForFeature)
-                        {
-                            // Prefer placing the monument inside the smaller central island polygon (pIdx == 0) of relation/8259302
-                            AddLargoIndependenciaMonument(ctx, centroid, reservedAreas);
-                            report.BuiltLargoIndependencia = true;
-                            report.LandmarkDetailsPlaced++;
-                            landmarkDetailAddedForFeature = true;
                         }
                         continue;
                     }
@@ -230,7 +238,11 @@ namespace Quadradinho.Editor
                             topY: BayWaterY + PierTopAboveBayWater,
                             visibleBaseY: BayWaterY,
                             out bool usedFallback);
-                        if (usedFallback) report.EarClipFallbacksCount++;
+                        if (usedFallback)
+                        {
+                            report.EarClipFallbacksCount++;
+                            continue;
+                        }
 
                         if (pierMesh != null)
                         {
@@ -240,17 +252,18 @@ namespace Quadradinho.Editor
                         continue;
                     }
 
-                    // Real 3D Building: verify dry ground and protect asphalt by discarding road-straddling polys
-                    // or receding street-facing edges cleanly out of widened Unity avenues.
+                    // Real 3D Building
                     if (ctx.Coast.IsPointInBayWater(centroid.x, centroid.y, inwardLandMarginMeters: 0f))
                     {
                         report.SkippedGiantOrInvalidCount++;
                         continue;
                     }
 
+                    bool isIconic = landmarkKind != IconicLandmarkKind.None;
                     if (!RecessOrValidatePolygonAgainstRoads(
                         cleaned,
                         ctx.SpatialIndex,
+                        isIconic,
                         out Vector2[] finalPoly,
                         out bool wasRecessed))
                     {
@@ -263,9 +276,7 @@ namespace Quadradinho.Editor
                         report.RecessedPolygonsCount++;
                     }
 
-                    ReservePolygonAndCenter(finalPoly, centroid, 6.0f, reservedAreas, occupiedFootprints);
                     ComputeCentroidAndBounds(finalPoly, out centroid, out minTerY, out maxTerY, ctx);
-
                     int featureHash = ComputeStableHash(featureId, centroid);
                     float buildingHeight = ComputeScaledBuildingHeight(props, centroid, historicTag, landmarkKind, featureHash);
                     Material buildingMat = ResolveBuildingMaterial(ctx.Mats, props, buildingHeight, landmarkKind, featureHash);
@@ -278,17 +289,21 @@ namespace Quadradinho.Editor
                         topY: topY,
                         visibleBaseY: maxTerY,
                         out bool bldFallback);
-                    if (bldFallback) report.EarClipFallbacksCount++;
 
-                    if (bldMesh != null)
+                    if (bldFallback || bldMesh == null)
                     {
-                        ctx.AddMesh(bldMesh, buildingMat, "GeoBuilding", withCollider: true);
-                        ctx.RealBuildingPolygons.Add(finalPoly);
-                        report.RealBuildingsExtruded++;
-                        ctx.BuildingAndLandmarkCount++;
+                        report.EarClipFallbacksCount++;
+                        if (bldMesh != null) UnityEngine.Object.DestroyImmediate(bldMesh);
+                        continue;
                     }
 
-                    if (!landmarkDetailAddedForFeature && landmarkKind != IconicLandmarkKind.None)
+                    ReservePolygonAndCenter(finalPoly, centroid, 6.0f, reservedAreas, occupiedFootprints);
+                    ctx.AddMesh(bldMesh, buildingMat, "GeoBuilding", withCollider: true);
+                    ctx.RealBuildingPolygons.Add(finalPoly);
+                    report.RealBuildingsExtruded++;
+                    ctx.BuildingAndLandmarkCount++;
+
+                    if (!landmarkDetailAddedForFeature && isIconic)
                     {
                         ApplyLandmarkTopperDetails(
                             ctx, landmarkKind, finalPoly, centroid, topY, buildingHeight, reservedAreas, ref report);
@@ -296,7 +311,6 @@ namespace Quadradinho.Editor
                     }
                     else if (GetProp(props, "building") == "church" || GetProp(props, "amenity") == "place_of_worship")
                     {
-                        // Add modest distinct pitched roof crest for non-Sagrada-Família churches
                         ComputePrincipalAxis(finalPoly, out Vector2 axis, out float extentLong, out float extentShort);
                         Quaternion churchRot = Quaternion.LookRotation(new Vector3(axis.x, 0f, axis.y), Vector3.up);
                         ctx.AddBox(
@@ -340,7 +354,6 @@ namespace Quadradinho.Editor
                 return GeoFeatureKind.None;
             }
 
-            // Skip site/construction shell around Fortaleza (relation/10755449 is the real fort wall polygon)
             if (building == "construction" && landuse == "military")
             {
                 return GeoFeatureKind.None;
@@ -405,22 +418,22 @@ namespace Quadradinho.Editor
             if (landmarkKind == IconicLandmarkKind.FortalezaSaoMiguel ||
                 historicTag == "fort" || historicTag == "castle" || historicTag == "fortress")
             {
-                return 7.2f;
+                return 8.5f;
             }
 
             if (TryParseFloatTag(GetProp(props, "height"), out float rawMeters) && rawMeters > 0.5f)
             {
-                return Mathf.Clamp(rawMeters * BuildingHeightScale, 5f, 48f);
+                return Mathf.Clamp(rawMeters * BuildingHeightScale, 6f, 48f);
             }
 
             if (TryParseFloatTag(GetProp(props, "building:levels"), out float levels) && levels > 0.2f)
             {
-                return Mathf.Clamp(levels * 3.4f * BuildingHeightScale, 5f, 48f);
+                return Mathf.Clamp(levels * 3.4f * BuildingHeightScale, 6f, 48f);
             }
 
-            if (landmarkKind == IconicLandmarkKind.AssembleiaNacional) return 14f;
-            if (landmarkKind == IconicLandmarkKind.BancoNacionalAngola) return 12.5f;
-            if (landmarkKind == IconicLandmarkKind.SagradaFamilia) return 10.5f;
+            if (landmarkKind == IconicLandmarkKind.AssembleiaNacional) return 16f;
+            if (landmarkKind == IconicLandmarkKind.BancoNacionalAngola) return 14f;
+            if (landmarkKind == IconicLandmarkKind.SagradaFamilia) return 12f;
 
             string bld = GetProp(props, "building");
             string office = GetProp(props, "office");
@@ -430,31 +443,31 @@ namespace Quadradinho.Editor
             if (bld == "office" || bld == "commercial" || !string.IsNullOrEmpty(office) ||
                 amenity == "bank" || tourism == "hotel" || tourism == "hostel")
             {
-                return 14f + (Mathf.Abs(hash) % 9); // 14..22 m
+                return 14f + (Mathf.Abs(hash) % 9);
             }
 
             if (bld == "government" || bld == "public" || amenity == "townhall" ||
                 amenity == "courthouse" || amenity == "police")
             {
-                return 10f + (Mathf.Abs(hash) % 6); // 10..15 m
+                return 11f + (Mathf.Abs(hash) % 6);
             }
 
             if (bld == "church" || amenity == "place_of_worship")
             {
-                return 9f + (Mathf.Abs(hash) % 4); // 9..12 m
+                return 9f + (Mathf.Abs(hash) % 4);
             }
 
             if (bld == "industrial" || bld == "warehouse" || amenity == "marketplace" || bld == "retail")
             {
-                return 6f + (Mathf.Abs(hash) % 4); // 6..9 m
+                return 6f + (Mathf.Abs(hash) % 4);
             }
 
             if (LuandaCoastlineAndHorizonBuilder.MainlandSignedLandDistance(centroid.x, centroid.y) < 12f)
             {
-                return 6f + (Mathf.Abs(hash) % 4); // Lower coastal typology on Ilha de Luanda
+                return 6f + (Mathf.Abs(hash) % 4);
             }
 
-            return 7f + (Mathf.Abs(hash) % 6); // 7..12 m residential / house / default
+            return 7f + (Mathf.Abs(hash) % 6);
         }
 
         private static Material ResolveBuildingMaterial(
@@ -531,7 +544,6 @@ namespace Quadradinho.Editor
             switch (kind)
             {
                 case IconicLandmarkKind.AssembleiaNacional:
-                    // Silver-grey stepped drum & dome resting directly on Assembleia Nacional's roof
                     ctx.AddBox(new Vector3(centroid.x, roofY + 0.6f, centroid.y), Quaternion.identity, new Vector3(14f, 1.2f, 14f), ctx.Mats.BodyWhite, "AssembleiaGeoBase", false);
                     ctx.AddBox(new Vector3(centroid.x, roofY + 2.8f, centroid.y), Quaternion.identity, new Vector3(11.2f, 3.2f, 11.2f), ctx.Mats.RivalSilver ?? ctx.Mats.BuildingConcrete, "AssembleiaGeoDrum", false);
                     ctx.AddBox(new Vector3(centroid.x, roofY + 3.0f, centroid.y), Quaternion.identity, new Vector3(11.6f, 1.4f, 11.6f), ctx.Mats.GlassBlue ?? ctx.Mats.PoleMetal, "AssembleiaGeoWindows", false);
@@ -543,7 +555,6 @@ namespace Quadradinho.Editor
                     break;
 
                 case IconicLandmarkKind.BancoNacionalAngola:
-                    // White classical portico/colonnade highlighting the Marginal-facing north facade (+Z) & white roof cupola
                     ComputePrincipalAxis(poly, out Vector2 axisBna, out float lenLongBna, out float lenShortBna);
                     Vector2 northNormal = new Vector2(-axisBna.y, axisBna.x);
                     if (northNormal.y < 0f) northNormal = -northNormal;
@@ -556,7 +567,7 @@ namespace Quadradinho.Editor
                     for (int c = -3; c <= 3; c++)
                     {
                         Vector3 pierPos = new Vector3(centroid.x, roofY - buildingHeight * 0.5f, centroid.y) + bnaRot * new Vector3(c * (wingWidth * 0.11f), 0f, facadeOffset + 0.55f);
-                        if (ctx.SpatialIndex.ComputeNearestEdgeClearance(pierPos.x, pierPos.z) >= 0.25f)
+                        if (ctx.SpatialIndex.ComputeNearestEdgeClearance(pierPos.x, pierPos.z) >= 0.35f)
                         {
                             ctx.AddBox(pierPos, bnaRot, new Vector3(0.65f, buildingHeight, 0.65f), ctx.Mats.BodyWhite, "BnaGeoColonnade", false);
                         }
@@ -569,7 +580,6 @@ namespace Quadradinho.Editor
                     break;
 
                 case IconicLandmarkKind.SagradaFamilia:
-                    // White stepped A-frame gable roof & tall detached bell tower on real Igreja Sagrada Família footprint
                     ComputePrincipalAxis(poly, out Vector2 axisChurch, out float cLong, out float cShort);
                     Quaternion churchRot = Quaternion.LookRotation(new Vector3(axisChurch.x, 0f, axisChurch.y), Vector3.up);
                     float roofLen = Mathf.Clamp(cLong * 0.88f, 10f, 22f);
@@ -596,7 +606,6 @@ namespace Quadradinho.Editor
                     break;
 
                 case IconicLandmarkKind.FortalezaSaoMiguel:
-                    // Ochre fortress inner museum keep, battlements & Angola/Luanda flag mast directly on Fortaleza polygon
                     ctx.AddBox(new Vector3(centroid.x, roofY + 1.8f, centroid.y), Quaternion.identity, new Vector3(11.5f, 3.6f, 8.5f), ctx.Mats.BodyWhite, "FortalezaGeoKeep", false);
                     ctx.AddBox(new Vector3(centroid.x, roofY + 3.9f, centroid.y), Quaternion.identity, new Vector3(12.2f, 0.9f, 9.2f), ctx.Mats.LandmarkTerracotta, "FortalezaGeoRoof", false);
                     Vector3 mastBase = new Vector3(centroid.x, roofY, centroid.y) + new Vector3(0f, 0f, -6.5f);
@@ -621,7 +630,6 @@ namespace Quadradinho.Editor
             float groundY = ctx.SampleTerrainY(centerXZ.x, centerXZ.y);
             Vector3 c = new Vector3(centerXZ.x, groundY, centerXZ.y);
 
-            // Green circular garden plinth + white obelisk monument inside Largo da Independência (1º de Maio)
             ctx.AddBox(c + Vector3.up * 0.25f, Quaternion.identity, new Vector3(10.8f, 0.6f, 10.8f), ctx.Mats.Sidewalk, "IndepPlinthRim", false);
             ctx.AddBox(c + Vector3.up * 0.55f, Quaternion.Euler(0f, 45f, 0f), new Vector3(9.4f, 0.5f, 9.4f), ctx.Mats.FoliageGreen, "IndepLawn", false);
             ctx.AddBox(c + Vector3.up * 1.9f, Quaternion.identity, new Vector3(4.2f, 2.4f, 4.2f), ctx.Mats.LandmarkTerracotta, "IndepPedestal", true);
@@ -633,80 +641,83 @@ namespace Quadradinho.Editor
         private static bool RecessOrValidatePolygonAgainstRoads(
             Vector2[] ringCCW,
             LuandaUrbanSceneryKitBuilder.RoadSpatialIndex spatialIndex,
+            bool isIconicLandmark,
             out Vector2[] resultPoly,
             out bool wasRecessed)
         {
             wasRecessed = false;
-            var pts = new Vector2[ringCCW.Length];
-            Array.Copy(ringCCW, pts, ringCCW.Length);
+            float origArea = Mathf.Abs(SignedArea2D(ringCCW));
 
-            float origArea = Mathf.Abs(SignedArea2D(pts));
-
-            // Iteratively push any road-encroaching polygon vertex outward onto the sidewalk clearance boundary
-            for (int iter = 0; iter < 4; iter++)
+            // 1. Fast path: already completely clear of all roads without any vertex distortion
+            if (!spatialIndex.DoesPolygonCrossRoadCenterline(ringCCW) &&
+                spatialIndex.IsPolygonClearOfRoads(ringCCW, requiredEdgeMargin: 0.20f))
             {
-                bool changed = false;
-                for (int i = 0; i < pts.Length; i++)
+                resultPoly = ringCCW;
+                return true;
+            }
+
+            // 2. Uniform shrink toward centroid (preserves exact shape and prevents concave self-intersections!)
+            Vector2 centroid = ComputeSimpleCentroid(ringCCW);
+            float[] shrinkFactors = isIconicLandmark
+                ? new[] { 0.88f, 0.78f, 0.68f, 0.58f }
+                : new[] { 0.85f, 0.72f };
+
+            for (int f = 0; f < shrinkFactors.Length; f++)
+            {
+                float s = shrinkFactors[f];
+                var scaled = new Vector2[ringCCW.Length];
+                for (int i = 0; i < ringCCW.Length; i++)
                 {
-                    float clr = spatialIndex.ComputePointClearanceAndPush(pts[i].x, pts[i].y, out Vector2 pushDir);
-                    if (clr < MinRecessClearanceMeters)
+                    scaled[i] = Vector2.Lerp(centroid, ringCCW[i], s);
+                }
+
+                if (!spatialIndex.DoesPolygonCrossRoadCenterline(scaled) &&
+                    spatialIndex.IsPolygonClearOfRoads(scaled, requiredEdgeMargin: 0.15f))
+                {
+                    Vector2[] cleanedScaled = CleanRing2D(scaled, out float areaScaled);
+                    if (cleanedScaled != null && Mathf.Abs(areaScaled) >= MinPolygonAreaWorldM2)
                     {
-                        float needed = MinRecessClearanceMeters - clr;
-                        pts[i] += pushDir * needed;
                         wasRecessed = true;
-                        changed = true;
+                        resultPoly = cleanedScaled;
+                        return true;
                     }
                 }
-                if (!changed) break;
             }
 
-            // Reject if entire polygon straddles road centerlines or shrunk excessively
-            if (spatialIndex.DoesPolygonCrossRoadCenterline(pts))
+            // 3. For iconic landmarks only, try nudging the shrunk footprint away from the encroaching avenue
+            if (isIconicLandmark)
             {
-                resultPoly = null;
-                return false;
-            }
+                spatialIndex.ComputePointClearanceAndPush(centroid.x, centroid.y, out Vector2 pushDir);
+                if (pushDir.sqrMagnitude < 0.001f) pushDir = Vector2.right;
 
-            // Subdivide any edge midpoint that still grazes inside an asphalt curve and push it outside
-            var refined = new List<Vector2>(pts.Length + 8);
-            for (int i = 0; i < pts.Length; i++)
-            {
-                Vector2 a = pts[i];
-                Vector2 b = pts[(i + 1) % pts.Length];
-                refined.Add(a);
-
-                Vector2 mid = 0.5f * (a + b);
-                float midClr = spatialIndex.ComputePointClearanceAndPush(mid.x, mid.y, out Vector2 midPush);
-                if (midClr < 0.25f)
+                for (float offset = 2.0f; offset <= 12.0f; offset += 2.0f)
                 {
-                    refined.Add(mid + midPush * (MinRecessClearanceMeters - midClr));
-                    wasRecessed = true;
+                    for (int sign = 1; sign >= -1; sign -= 2)
+                    {
+                        Vector2 shift = pushDir * (offset * sign);
+                        var shifted = new Vector2[ringCCW.Length];
+                        for (int i = 0; i < ringCCW.Length; i++)
+                        {
+                            shifted[i] = Vector2.Lerp(centroid, ringCCW[i], 0.75f) + shift;
+                        }
+
+                        if (!spatialIndex.DoesPolygonCrossRoadCenterline(shifted) &&
+                            spatialIndex.IsPolygonClearOfRoads(shifted, requiredEdgeMargin: 0.15f))
+                        {
+                            Vector2[] cleanedShifted = CleanRing2D(shifted, out float areaShifted);
+                            if (cleanedShifted != null && Mathf.Abs(areaShifted) >= origArea * 0.25f)
+                            {
+                                wasRecessed = true;
+                                resultPoly = cleanedShifted;
+                                return true;
+                            }
+                        }
+                    }
                 }
             }
 
-            Vector2[] cleaned = CleanRing2D(refined.ToArray(), out float finalSignedArea);
-            if (cleaned == null || cleaned.Length < 3)
-            {
-                resultPoly = null;
-                return false;
-            }
-
-            float finalArea = Mathf.Abs(finalSignedArea);
-            if (finalArea < MinPolygonAreaWorldM2 || finalArea < origArea * 0.18f)
-            {
-                resultPoly = null;
-                return false;
-            }
-
-            // Final strict verification on all vertices and edges (must guarantee 0 asphalt overlaps)
-            if (!spatialIndex.IsPolygonClearOfRoads(cleaned, requiredEdgeMargin: 0.05f))
-            {
-                resultPoly = null;
-                return false;
-            }
-
-            resultPoly = cleaned;
-            return true;
+            resultPoly = null;
+            return false;
         }
 
         private static void ReservePolygonAndCenter(
@@ -736,13 +747,16 @@ namespace Quadradinho.Editor
             usedFallback = false;
             int n = polyCCW.Length;
             List<int> roofTris = TriangulatePolygonCCW(polyCCW, out usedFallback);
+            if (usedFallback || roofTris.Count < 3)
+            {
+                return null;
+            }
 
             var verts = new List<Vector3>(n + n * 4);
             var norms = new List<Vector3>(n + n * 4);
             var uvs = new List<Vector2>(n + n * 4);
             var tris = new List<int>(roofTris.Count + n * 6);
 
-            // Top cap (in Unity left-handed XZ, reverse CCW winding for upward +Y normal)
             for (int i = 0; i < n; i++)
             {
                 Vector2 p = polyCCW[i];
@@ -757,7 +771,6 @@ namespace Quadradinho.Editor
                 tris.Add(roofTris[t + 1]);
             }
 
-            // Extruded walls with flat sharp normals & facade atlas UVs
             float vBot = Mathf.Max(0f, (bottomY - visibleBaseY) / 14.0f);
             float vTop = Mathf.Max(vBot + 0.25f, (topY - visibleBaseY) / 14.0f);
             float perimeterCursor = 0f;
@@ -770,7 +783,6 @@ namespace Quadradinho.Editor
                 float edgeLen = ab.magnitude;
                 if (edgeLen < 0.02f) continue;
 
-                // Outward normal for CCW polygon in XZ plane: rotate +90 CW -> (ab.y, 0, -ab.x)
                 Vector3 outNorm = new Vector3(ab.y / edgeLen, 0f, -ab.x / edgeLen);
                 int vIdx = verts.Count;
 
@@ -813,14 +825,13 @@ namespace Quadradinho.Editor
 
         private static Mesh BuildFlatDrapedPolygonMesh(
             Vector2[] polyCCW,
-            LuandaUrbanSceneryKitBuilder.SceneryBatchContext ctx,
-            float yOffset,
+            float flatY,
             out bool usedFallback)
         {
             usedFallback = false;
             int n = polyCCW.Length;
             List<int> rawTris = TriangulatePolygonCCW(polyCCW, out usedFallback);
-            if (rawTris.Count < 3) return null;
+            if (usedFallback || rawTris.Count < 3) return null;
 
             var verts = new Vector3[n];
             var norms = new Vector3[n];
@@ -828,8 +839,7 @@ namespace Quadradinho.Editor
             for (int i = 0; i < n; i++)
             {
                 Vector2 p = polyCCW[i];
-                float terY = ctx.SampleTerrainY(p.x, p.y);
-                verts[i] = new Vector3(p.x, terY + yOffset, p.y);
+                verts[i] = new Vector3(p.x, flatY, p.y);
                 norms[i] = Vector3.up;
                 uvs[i] = new Vector2(p.x * 0.05f, p.y * 0.05f);
             }
@@ -888,7 +898,7 @@ namespace Quadradinho.Editor
 
                     if (Cross2D(b - a, c - b) <= 1e-5f)
                     {
-                        continue; // Reflex or collinear vertex in CCW polygon
+                        continue;
                     }
 
                     bool containsPoint = false;
@@ -923,9 +933,10 @@ namespace Quadradinho.Editor
 
                 if (!clipped)
                 {
-                    // Fallback if self-intersecting GeoJSON polygon prevents pure ear clipping
+                    // Never emit a broken triangle fan that can shoot outside concave polygons!
                     usedFallback = true;
-                    break;
+                    result.Clear();
+                    return result;
                 }
             }
 
@@ -934,16 +945,6 @@ namespace Quadradinho.Editor
                 result.Add(remaining[0]);
                 result.Add(remaining[1]);
                 result.Add(remaining[2]);
-            }
-            else if (remaining.Count > 3)
-            {
-                int pivot = remaining[0];
-                for (int i = 1; i < remaining.Count - 1; i++)
-                {
-                    result.Add(pivot);
-                    result.Add(remaining[i]);
-                    result.Add(remaining[i + 1]);
-                }
             }
 
             return result;
@@ -996,7 +997,6 @@ namespace Quadradinho.Editor
 
             if (dedup.Count < 3) return null;
 
-            // Remove nearly collinear intermediate vertices
             var simplified = new List<Vector2>(dedup.Count);
             for (int i = 0; i < dedup.Count; i++)
             {
@@ -1024,7 +1024,6 @@ namespace Quadradinho.Editor
                 return null;
             }
 
-            // Enforce CCW winding (signedArea > 0)
             if (signedArea < 0f)
             {
                 simplified.Reverse();

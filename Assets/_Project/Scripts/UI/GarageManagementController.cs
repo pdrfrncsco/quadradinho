@@ -41,13 +41,14 @@ namespace Quadradinho.UI
         private CorridorCatalogSO corridorCatalog;
 
         [SerializeField]
-        private string roadSceneName = "02_Luanda_VerticalSlice";
+        private string driveSceneName = "03_Luanda_RealMap";
 
         [SerializeField]
         private float baseSafeMarginPx = 20f;
 
         private PanelRenderer _panelRenderer;
         private int _lastReloadVersion = -1;
+        private bool _isLoadingDriveScene;
         private GarageTab _activeTab = GarageTab.Fleet;
         private string _selectedVehicleId;
         private string _feedbackMessage = "Gerência pronta — escolha uma viatura, corredor ou consulte a Liga.";
@@ -86,6 +87,7 @@ namespace Quadradinho.UI
         public VisualElement Root { get; private set; }
         public GarageTab ActiveTab => _activeTab;
         public string SelectedVehicleId => _selectedVehicleId;
+        public string DriveSceneName => driveSceneName;
 
         private void Awake()
         {
@@ -98,6 +100,7 @@ namespace Quadradinho.UI
         {
             if (_panelRenderer == null) _panelRenderer = GetComponent<PanelRenderer>();
             _lastReloadVersion = -1;
+            _isLoadingDriveScene = false;
             _panelRenderer.RegisterUIReloadCallback(OnUIReload);
             CompanyFleetSession.OnSessionUpdated += RefreshAll;
         }
@@ -251,18 +254,41 @@ namespace Quadradinho.UI
 
         private void HandleDriveCorridorClicked()
         {
+            if (_isLoadingDriveScene)
+            {
+                return;
+            }
+
             if (!string.IsNullOrEmpty(_selectedVehicleId))
             {
                 CompanyFleetSession.SetActiveVehicle(_selectedVehicleId);
             }
 
-            if (Application.CanStreamedLevelBeLoaded(roadSceneName))
+            if (string.IsNullOrWhiteSpace(driveSceneName) || !Application.CanStreamedLevelBeLoaded(driveSceneName))
             {
-                SceneManager.LoadScene(roadSceneName);
+                Debug.LogError(
+                    $"[Quadradinho] A cena de condução '{driveSceneName}' não está incluída nem activa no Build Profile / EditorBuildSettings.");
+                SetFeedback($"Cena '{driveSceneName}' não encontrada no Build Profile.");
+                return;
             }
-            else
+
+            _isLoadingDriveScene = true;
+            if (_driveCorridorBtn != null)
             {
-                SetFeedback($"Cena '{roadSceneName}' definida com viatura activa.");
+                _driveCorridorBtn.SetEnabled(false);
+                _driveCorridorBtn.text = "A carregar Via...";
+            }
+
+            AsyncOperation loadOperation = SceneManager.LoadSceneAsync(driveSceneName, LoadSceneMode.Single);
+            if (loadOperation == null)
+            {
+                _isLoadingDriveScene = false;
+                if (_driveCorridorBtn != null)
+                {
+                    _driveCorridorBtn.SetEnabled(true);
+                    RefreshAll();
+                }
+                Debug.LogError($"[Quadradinho] Falha ao iniciar LoadSceneAsync para '{driveSceneName}'.");
             }
         }
 

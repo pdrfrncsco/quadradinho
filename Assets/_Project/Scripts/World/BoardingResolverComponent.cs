@@ -57,6 +57,11 @@ namespace Quadradinho.World
             {
                 directionalSunLight = FindAnyObjectByType<Light>();
             }
+            if (playerFuelSystem != null)
+            {
+                if (playerQuality == null) playerQuality = playerFuelSystem.GetComponent<VehicleQualityComponent>();
+                if (playerConductor == null) playerConductor = playerFuelSystem.GetComponent<AIConductorBehavior>();
+            }
         }
 
         private void OnEnable()
@@ -170,9 +175,26 @@ namespace Quadradinho.World
                 return;
             }
 
-            if (playerFuelSystem != null && CompanyFleetSession.Catalog != null)
+            if (playerFuelSystem != null)
             {
-                VehicleSpecSO spec = CompanyFleetSession.Catalog.FindById(active.Catalog.VehicleId);
+                VehicleSpecSO spec = CompanyFleetSession.Catalog != null
+                    ? CompanyFleetSession.Catalog.FindById(active.Catalog.VehicleId)
+                    : null;
+
+                if (spec == null && playerFuelSystem.AvailableSpecs != null)
+                {
+                    VehicleSpecSO[] available = playerFuelSystem.AvailableSpecs;
+                    for (int i = 0; i < available.Length; i++)
+                    {
+                        if (available[i] != null && string.Equals(
+                                available[i].vehicleId, active.Catalog.VehicleId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            spec = available[i];
+                            break;
+                        }
+                    }
+                }
+
                 if (spec != null && playerFuelSystem.ActiveSpec != spec)
                 {
                     playerFuelSystem.ApplySpec(spec, preserveFuelRatio: false);

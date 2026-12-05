@@ -411,7 +411,14 @@ namespace Quadradinho.Editor
             var ctrlSo = new SerializedObject(controller);
             ctrlSo.FindProperty("vehicleCatalog").objectReferenceValue = vehicleCatalog;
             ctrlSo.FindProperty("crewCatalog").objectReferenceValue = crewCatalog;
+            SerializedProperty driveSceneProp = ctrlSo.FindProperty("driveSceneName");
+            if (driveSceneProp != null) driveSceneProp.stringValue = "03_Luanda_RealMap";
             ctrlSo.ApplyModifiedPropertiesWithoutUndo();
+
+            var eventSystemGo = new GameObject("EventSystem");
+            eventSystemGo.AddComponent<UnityEngine.EventSystems.EventSystem>();
+            var inputModule = eventSystemGo.AddComponent<UnityEngine.InputSystem.UI.InputSystemUIInputModule>();
+            inputModule.AssignDefaultActions();
 
             EditorSceneManager.SaveScene(scene, GarageScenePath);
         }

@@ -3228,6 +3228,14 @@ namespace Quadradinho.Editor
             hudSo.FindProperty("boardingResolver").objectReferenceValue = resolver;
             hudSo.FindProperty("ambientTraffic").objectReferenceValue = trafficSystem;
             hudSo.ApplyModifiedPropertiesWithoutUndo();
+
+            if (UnityEngine.Object.FindAnyObjectByType<UnityEngine.EventSystems.EventSystem>() == null)
+            {
+                var eventSystemGo = new GameObject("EventSystem");
+                eventSystemGo.AddComponent<UnityEngine.EventSystems.EventSystem>();
+                var inputModule = eventSystemGo.AddComponent<UnityEngine.InputSystem.UI.InputSystemUIInputModule>();
+                inputModule.AssignDefaultActions();
+            }
         }
 
         private static Light SetupLuandaLighting()
@@ -3494,27 +3502,27 @@ namespace Quadradinho.Editor
 
         private static void EnsureSceneInBuildSettings(string scenePath)
         {
+            const string garagePath = "Assets/_Project/Scenes/01_Garage_Management.unity";
             EditorBuildSettingsScene[] existing = EditorBuildSettings.scenes;
-            var updated = new List<EditorBuildSettingsScene>(existing.Length + 1);
-            bool alreadyPresent = false;
+            var updated = new List<EditorBuildSettingsScene>(existing.Length + 2);
+
+            if (AssetDatabase.LoadAssetAtPath<SceneAsset>(garagePath) != null)
+            {
+                updated.Add(new EditorBuildSettingsScene(garagePath, true));
+            }
+
+            updated.Add(new EditorBuildSettingsScene(scenePath, true));
 
             for (int i = 0; i < existing.Length; i++)
             {
                 if (existing[i] == null) continue;
-                if (string.Equals(existing[i].path, scenePath, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(existing[i].path, garagePath, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(existing[i].path, scenePath, StringComparison.OrdinalIgnoreCase))
                 {
-                    updated.Add(new EditorBuildSettingsScene(scenePath, true));
-                    alreadyPresent = true;
+                    continue;
                 }
-                else
-                {
-                    updated.Add(existing[i]);
-                }
-            }
 
-            if (!alreadyPresent)
-            {
-                updated.Add(new EditorBuildSettingsScene(scenePath, true));
+                updated.Add(existing[i]);
             }
 
             EditorBuildSettings.scenes = updated.ToArray();
