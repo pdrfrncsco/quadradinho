@@ -6,7 +6,7 @@ namespace Quadradinho.Vehicles
 {
     /// <summary>
     /// Unified Input System reader for PC (Keyboard/Gamepad) and Android Touch controls.
-    /// Never calls legacy UnityEngine.Input.
+    /// Applies progressive touch steering smoothing and never calls legacy UnityEngine.Input.
     /// </summary>
     public sealed class HiaceInputReader : MonoBehaviour
     {
@@ -15,6 +15,16 @@ namespace Quadradinho.Vehicles
 
         [SerializeField]
         private string actionMapName = "Driving";
+
+        [Header("Touch Steering Ergonomics")]
+        [SerializeField, Min(0.5f)]
+        private float touchSteerRiseRate = 3.2f;
+
+        [SerializeField, Min(0.5f)]
+        private float touchSteerReturnRate = 4.6f;
+
+        [SerializeField, Min(0.5f)]
+        private float touchSteerCounterRate = 5.6f;
 
         private InputActionAsset _runtimeAsset;
         private InputActionMap _drivingMap;
@@ -27,13 +37,18 @@ namespace Quadradinho.Vehicles
         private InputAction _refuelAction;
         private InputAction _cyclePassengersAction;
         private InputAction _toggleAcAction;
+        private InputAction _toggleDoorAction;
+        private InputAction _hornAction;
 
         private bool _ownsRuntimeActions;
 
-        private float _touchSteer;
+        private float _touchSteerTarget;
+        private float _smoothedTouchSteer;
         private float _touchThrottle;
         private float _touchBrake;
         private bool _touchHandbrake;
+        private bool _touchHorn;
+        private bool _lastHornState;
 
         private bool _externalOverrideActive;
         private float _extSteer;
@@ -45,18 +60,24 @@ namespace Quadradinho.Vehicles
         public float ThrottleInput { get; private set; }
         public float BrakeInput { get; private set; }
         public bool HandbrakeInput { get; private set; }
+        public bool HornInput { get; private set; }
         public bool IsExternalOverrideActive => _externalOverrideActive;
+        public bool IsTouchSteerActive => !_externalOverrideActive && (Mathf.Abs(_touchSteerTarget) > 0.01f || Mathf.Abs(_smoothedTouchSteer) > 0.01f);
         public bool HasTouchActivity =>
-            Mathf.Abs(_touchSteer) > 0.01f ||
+            Mathf.Abs(_touchSteerTarget) > 0.01f ||
+            Mathf.Abs(_smoothedTouchSteer) > 0.01f ||
             _touchThrottle > 0.01f ||
             _touchBrake > 0.01f ||
-            _touchHandbrake;
+            _touchHandbrake ||
+            _touchHorn;
 
         public event Action OnSwitchEngineRequested;
         public event Action OnToggleCameraRequested;
         public event Action OnRefuelRequested;
         public event Action OnCyclePassengersRequested;
         public event Action OnToggleAcRequested;
+        public event Action OnToggleDoorRequested;
+        public event Action<bool> OnHornStateChanged;
 
         private void Awake()
         {
@@ -78,6 +99,8 @@ namespace Quadradinho.Vehicles
         {
             SubscribeButtonCallbacks(false);
             _drivingMap?.Disable();
+            _touchHorn = false;
+            UpdateHornState(false);
         }
 
         private void OnDestroy()
@@ -107,6 +130,7 @@ namespace Quadradinho.Vehicles
                 ThrottleInput = Mathf.Clamp01(_extThrottle);
                 BrakeInput = Mathf.Clamp01(_extBrake);
                 HandbrakeInput = _extHandbrake;
+                UpdateHornState(false);
                 return;
             }
 
@@ -114,11 +138,20 @@ namespace Quadradinho.Vehicles
             float hwThrottle = _throttleAction != null ? Mathf.Clamp01(_throttleAction.ReadValue<float>()) : 0f;
             float hwBrake = _brakeAction != null ? Mathf.Clamp01(_brakeAction.ReadValue<float>()) : 0f;
             bool hwHandbrake = _handbrakeAction != null && _handbrakeAction.IsPressed();
+            bool hwHorn = _hornAction != null && _hornAction.IsPressed();
 
-            SteerInput = Mathf.Abs(_touchSteer) > 0.01f ? Mathf.Clamp(_touchSteer, -1f, 1f) : Mathf.Clamp(hwSteer, -1f, 1f);
+            UpdateSmoothedTouchSteer(Time.deltaTime);
+
+            bool touchSteeringOrReturning = Mathf.Abs(_touchSteerTarget) > 0.01f ||
+                                            (Mathf.Abs(_smoothedTouchSteer) > 0.01f && Mathf.Abs(hwSteer) <= 0.01f);
+
+            SteerInput = touchSteeringOrReturning
+                ? Mathf.Clamp(_smoothedTouchSteer, -1f, 1f)
+                : Mathf.Clamp(hwSteer, -1f, 1f);
             ThrottleInput = _touchThrottle > 0.01f ? Mathf.Clamp01(_touchThrottle) : hwThrottle;
             BrakeInput = _touchBrake > 0.01f ? Mathf.Clamp01(_touchBrake) : hwBrake;
             HandbrakeInput = _touchHandbrake || hwHandbrake;
+            UpdateHornState(_touchHorn || hwHorn);
         }
 
         public void SetExternalControlOverride(float steer, float throttle, float brake, bool handbrake)
@@ -139,16 +172,68 @@ namespace Quadradinho.Vehicles
             _extHandbrake = false;
         }
 
-        public void SetTouchSteer(float value) => _touchSteer = Mathf.Clamp(value, -1f, 1f);
+        public void SetTouchSteer(float value)
+        {
+            _touchSteerTarget = Mathf.Clamp(value, -1f, 1f);
+        }
+
         public void SetTouchThrottle(float value) => _touchThrottle = Mathf.Clamp01(value);
         public void SetTouchBrake(float value) => _touchBrake = Mathf.Clamp01(value);
         public void SetTouchHandbrake(bool engaged) => _touchHandbrake = engaged;
+
+        public void SetTouchHorn(bool pressed)
+        {
+            _touchHorn = pressed;
+            bool hwHorn = _hornAction != null && _hornAction.IsPressed();
+            UpdateHornState(!_externalOverrideActive && (_touchHorn || hwHorn));
+        }
 
         public void TriggerSwitchEngine() => OnSwitchEngineRequested?.Invoke();
         public void TriggerToggleCamera() => OnToggleCameraRequested?.Invoke();
         public void TriggerRefuel() => OnRefuelRequested?.Invoke();
         public void TriggerCyclePassengers() => OnCyclePassengersRequested?.Invoke();
         public void TriggerToggleAc() => OnToggleAcRequested?.Invoke();
+        public void TriggerToggleDoor() => OnToggleDoorRequested?.Invoke();
+
+        private void UpdateSmoothedTouchSteer(float deltaTime)
+        {
+            if (deltaTime <= 0f)
+            {
+                return;
+            }
+
+            float target = _touchSteerTarget;
+            float rate;
+            if (Mathf.Abs(target) <= 0.01f)
+            {
+                rate = touchSteerReturnRate;
+                target = 0f;
+            }
+            else if (Mathf.Abs(_smoothedTouchSteer) > 0.05f && Mathf.Sign(target) != Mathf.Sign(_smoothedTouchSteer))
+            {
+                rate = touchSteerCounterRate;
+            }
+            else
+            {
+                rate = touchSteerRiseRate;
+            }
+
+            _smoothedTouchSteer = Mathf.MoveTowards(_smoothedTouchSteer, target, rate * deltaTime);
+            if (Mathf.Abs(target) <= 0.01f && Mathf.Abs(_smoothedTouchSteer) < 0.005f)
+            {
+                _smoothedTouchSteer = 0f;
+            }
+        }
+
+        private void UpdateHornState(bool isPressed)
+        {
+            HornInput = isPressed;
+            if (isPressed != _lastHornState)
+            {
+                _lastHornState = isPressed;
+                OnHornStateChanged?.Invoke(isPressed);
+            }
+        }
 
         private void InitializeActions()
         {
@@ -180,6 +265,19 @@ namespace Quadradinho.Vehicles
             _refuelAction = _drivingMap.FindAction("Refuel", throwIfNotFound: false);
             _cyclePassengersAction = _drivingMap.FindAction("CyclePassengers", throwIfNotFound: false);
             _toggleAcAction = _drivingMap.FindAction("ToggleAC", throwIfNotFound: false);
+            _toggleDoorAction = _drivingMap.FindAction("ToggleDoor", throwIfNotFound: false);
+            _hornAction = _drivingMap.FindAction("Horn", throwIfNotFound: false);
+
+            // Guarantee fallback bindings even if an older InputActionAsset lacks newly added actions.
+            if (_toggleDoorAction == null)
+            {
+                _toggleDoorAction = _drivingMap.AddAction("ToggleDoor", InputActionType.Button, "<Keyboard>/g");
+            }
+            if (_hornAction == null)
+            {
+                _hornAction = _drivingMap.AddAction("Horn", InputActionType.Button, "<Keyboard>/h");
+                _hornAction.AddBinding("<Gamepad>/buttonWest");
+            }
         }
 
         private static InputActionMap BuildFallbackActionMap()
@@ -215,6 +313,9 @@ namespace Quadradinho.Vehicles
             map.AddAction("Refuel", InputActionType.Button, "<Keyboard>/r");
             map.AddAction("CyclePassengers", InputActionType.Button, "<Keyboard>/p");
             map.AddAction("ToggleAC", InputActionType.Button, "<Keyboard>/f");
+            map.AddAction("ToggleDoor", InputActionType.Button, "<Keyboard>/g");
+            map.AddAction("Horn", InputActionType.Button, "<Keyboard>/h")
+                .AddBinding("<Gamepad>/buttonWest");
 
             return map;
         }
@@ -255,6 +356,11 @@ namespace Quadradinho.Vehicles
                 if (subscribe) _toggleAcAction.performed += HandleToggleAc;
                 else _toggleAcAction.performed -= HandleToggleAc;
             }
+            if (_toggleDoorAction != null)
+            {
+                if (subscribe) _toggleDoorAction.performed += HandleToggleDoor;
+                else _toggleDoorAction.performed -= HandleToggleDoor;
+            }
         }
 
         private void HandleSwitchEngine(InputAction.CallbackContext _) => OnSwitchEngineRequested?.Invoke();
@@ -262,5 +368,6 @@ namespace Quadradinho.Vehicles
         private void HandleRefuel(InputAction.CallbackContext _) => OnRefuelRequested?.Invoke();
         private void HandleCyclePassengers(InputAction.CallbackContext _) => OnCyclePassengersRequested?.Invoke();
         private void HandleToggleAc(InputAction.CallbackContext _) => OnToggleAcRequested?.Invoke();
+        private void HandleToggleDoor(InputAction.CallbackContext _) => OnToggleDoorRequested?.Invoke();
     }
 }

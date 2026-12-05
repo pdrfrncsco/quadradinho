@@ -1,3 +1,4 @@
+using System;
 using UnityEngine;
 
 namespace Quadradinho.Core
@@ -23,6 +24,8 @@ namespace Quadradinho.Core
 
         public bool IsPost18hShift => CurrentHour >= 18f;
 
+        public event Action<int> OnOperationalShiftEnded;
+
         private void Awake()
         {
             CurrentHour = startHour;
@@ -37,8 +40,10 @@ namespace Quadradinho.Core
 
             if (CurrentHour >= 20f)
             {
+                int completedDay = DayNumber;
                 CurrentHour = 5f + (CurrentHour - 20f);
                 DayNumber++;
+                OnOperationalShiftEnded?.Invoke(completedDay);
             }
         }
 

@@ -26,6 +26,10 @@ namespace Quadradinho.UI
         private const string HiddenTouchClass = "touch-cluster-hidden";
         private const string GradeUpClass = "grade-badge--up";
         private const string GradeDownClass = "grade-badge--down";
+        private const string ActiveChipClass = "is-active";
+        private const string MutedChipClass = "is-muted";
+        private const string OpenDoorClass = "is-open";
+        private const string AtStopClass = "is-at-stop";
         private const float MinimapRangeMeters = 360f;
         private const int MaxMinimapStopDots = 8;
         private const int MaxMinimapTrafficDots = 28;
@@ -58,6 +62,9 @@ namespace Quadradinho.UI
         [SerializeField]
         private LuandaAmbientTrafficSystem ambientTraffic;
 
+        [SerializeField]
+        private HiaceAudioController audioController;
+
         [Header("Cenas")]
         [SerializeField]
         private string garageSceneName = "01_Garage_Management";
@@ -87,6 +94,9 @@ namespace Quadradinho.UI
         private Button _touchToggleButton;
         private Button _garageButton;
         private Button _closeDayButton;
+        private Button _fpsToggleButton;
+        private Button _muteAudioButton;
+        private Button _doorTouchBtn;
 
         private Label _fuelPriceLabel;
         private Label _fuelLitersLabel;
@@ -104,6 +114,7 @@ namespace Quadradinho.UI
         private float _boundaryNoticeTimer;
         private Label _passengersBtnLabel;
         private Label _cameraBtnLabel;
+        private Label _doorBtnLabel;
         private Label _speedValueLabel;
         private Label _gearBadgeLabel;
         private Label _massLabel;
@@ -127,12 +138,14 @@ namespace Quadradinho.UI
 
         private VisualElement _steerLeftBtn;
         private VisualElement _steerRightBtn;
+        private VisualElement _hornTouchBtn;
         private VisualElement _handbrakeTouchBtn;
         private VisualElement _brakeTouchBtn;
         private VisualElement _throttleTouchBtn;
 
         private TouchHoldManipulator _leftManipulator;
         private TouchHoldManipulator _rightManipulator;
+        private TouchHoldManipulator _hornManipulator;
         private TouchHoldManipulator _throttleManipulator;
         private TouchHoldManipulator _brakeManipulator;
         private TouchHoldManipulator _handbrakeManipulator;
@@ -141,22 +154,29 @@ namespace Quadradinho.UI
         private bool _touchRightHeld;
         private bool _touchVisible = true;
         private bool _isMockStateActive;
+        private bool _showFpsIndicator;
+        private float _fpsAccumulatedSeconds;
+        private int _fpsAccumulatedFrames;
+        private float _fpsCurrent = 60f;
         private Rect _lastSafeArea;
         private Vector2Int _lastScreenSize;
         private Rect? _simulatedSafeArea;
 
         public VisualElement Root { get; private set; }
         public bool TouchControlsVisible => _touchVisible;
+        public bool IsFpsIndicatorVisible => _showFpsIndicator;
         public string GarageSceneName => garageSceneName;
 
         private void Awake()
         {
+            RuntimeFrameRateBootstrap.ApplyFrameRateTargets();
             _panelRenderer = GetComponent<PanelRenderer>();
             _touchVisible = Application.isMobilePlatform || Touchscreen.current != null || showTouchControlsOnDesktop;
             if (ambientTraffic == null)
             {
                 ambientTraffic = FindAnyObjectByType<LuandaAmbientTrafficSystem>();
             }
+            ResolveAudioController();
         }
 
         private void OnEnable()
@@ -202,6 +222,16 @@ namespace Quadradinho.UI
                 RefreshLiveTelemetry();
             }
 
+            _fpsAccumulatedFrames++;
+            _fpsAccumulatedSeconds += Time.unscaledDeltaTime;
+            if (_fpsAccumulatedSeconds >= 0.35f)
+            {
+                _fpsCurrent = _fpsAccumulatedFrames / Mathf.Max(0.001f, _fpsAccumulatedSeconds);
+                _fpsAccumulatedFrames = 0;
+                _fpsAccumulatedSeconds = 0f;
+                RefreshFpsToggleButton();
+            }
+
             if (_boundaryNoticeTimer > 0f)
             {
                 _boundaryNoticeTimer -= Time.unscaledDeltaTime;
@@ -221,9 +251,10 @@ namespace Quadradinho.UI
             AIConductorBehavior conductor = null,
             VehicleQualityComponent quality = null,
             BoardingResolverComponent resolver = null,
-            LuandaAmbientTrafficSystem traffic = null)
+            LuandaAmbientTrafficSystem traffic = null,
+            HiaceAudioController audio = null)
         {
-            if (boardingResolver != null) boardingResolver.OnStatusBannerUpdated -= HandleStopNotice;
+            SubscribeRuntimeEvents(false);
             vehicleController = vehicle;
             fuelSystem = fuel;
             inputReader = reader;
@@ -233,8 +264,12 @@ namespace Quadradinho.UI
             if (quality != null) vehicleQuality = quality;
             if (resolver != null) boardingResolver = resolver;
             if (traffic != null) ambientTraffic = traffic;
-            if (boardingResolver != null) boardingResolver.OnStatusBannerUpdated += HandleStopNotice;
+            if (audio != null) audioController = audio;
+            ResolveAudioController();
+            SubscribeRuntimeEvents(true);
             _isMockStateActive = false;
+            RefreshAudioMuteButton();
+            RefreshDoorButtonState(atStop: false, liveSpeedKmh: vehicleController != null ? vehicleController.SpeedKmh : 0f);
             RefreshLiveTelemetry();
         }
 
@@ -244,6 +279,11 @@ namespace Quadradinho.UI
             _simulatedSafeArea = null;
             _touchLeftHeld = false;
             _touchRightHeld = false;
+            _showFpsIndicator = false;
+            HandleHornTouchChanged(false);
+            RefreshFpsToggleButton();
+            RefreshAudioMuteButton();
+            RefreshDoorButtonState(atStop: false, liveSpeedKmh: 0f);
             if (_closureModal != null) _closureModal.style.display = DisplayStyle.None;
             if (_stopNoticeLabel != null) _stopNoticeLabel.style.display = DisplayStyle.None;
             _boundaryNoticeTimer = 0f;
@@ -385,11 +425,24 @@ namespace Quadradinho.UI
             QueryElements(rootElement);
             BindCallbacks();
             SetTouchControlsVisible(_touchVisible);
+            RefreshFpsToggleButton();
+            RefreshAudioMuteButton();
+            RefreshDoorButtonState(atStop: false, liveSpeedKmh: 0f);
             ApplySafeArea();
 
             if (!_isMockStateActive)
             {
                 RefreshLiveTelemetry();
+            }
+
+            _fpsAccumulatedFrames++;
+            _fpsAccumulatedSeconds += Time.unscaledDeltaTime;
+            if (_fpsAccumulatedSeconds >= 0.35f)
+            {
+                _fpsCurrent = _fpsAccumulatedFrames / Mathf.Max(0.001f, _fpsAccumulatedSeconds);
+                _fpsAccumulatedFrames = 0;
+                _fpsAccumulatedSeconds = 0f;
+                RefreshFpsToggleButton();
             }
 
             if (_boundaryNoticeTimer > 0f)
@@ -418,6 +471,9 @@ namespace Quadradinho.UI
             _touchToggleButton = root.Q<Button>("touchToggleButton");
             _garageButton = root.Q<Button>("garageButton");
             _closeDayButton = root.Q<Button>("closeDayButton");
+            _fpsToggleButton = root.Q<Button>("fpsToggleButton");
+            _muteAudioButton = root.Q<Button>("muteAudioButton");
+            _doorTouchBtn = root.Q<Button>("doorTouchBtn");
 
             _fuelPriceLabel = root.Q<Label>("fuelPriceLabel");
             _fuelLitersLabel = root.Q<Label>("fuelLitersLabel");
@@ -434,6 +490,7 @@ namespace Quadradinho.UI
             _boundaryNoticeLabel = root.Q<Label>("boundaryNoticeLabel");
             _passengersBtnLabel = root.Q<Label>("passengersBtnLabel");
             _cameraBtnLabel = root.Q<Label>("cameraBtnLabel");
+            _doorBtnLabel = root.Q<Label>("doorBtnLabel");
             _speedValueLabel = root.Q<Label>("speedValueLabel");
             _gearBadgeLabel = root.Q<Label>("gearBadgeLabel");
             _massLabel = root.Q<Label>("massLabel");
@@ -456,6 +513,7 @@ namespace Quadradinho.UI
 
             _steerLeftBtn = root.Q<VisualElement>("steerLeftBtn");
             _steerRightBtn = root.Q<VisualElement>("steerRightBtn");
+            _hornTouchBtn = root.Q<VisualElement>("hornTouchBtn");
             _handbrakeTouchBtn = root.Q<VisualElement>("handbrakeTouchBtn");
             _brakeTouchBtn = root.Q<VisualElement>("brakeTouchBtn");
             _throttleTouchBtn = root.Q<VisualElement>("throttleTouchBtn");
@@ -476,9 +534,12 @@ namespace Quadradinho.UI
             if (_touchToggleButton != null) _touchToggleButton.clicked += HandleTouchToggleClicked;
             if (_garageButton != null) _garageButton.clicked += HandleGarageClicked;
             if (_closeDayButton != null) _closeDayButton.clicked += HandleCloseDayClicked;
+            if (_fpsToggleButton != null) _fpsToggleButton.clicked += HandleFpsToggleClicked;
+            if (_muteAudioButton != null) _muteAudioButton.clicked += HandleMuteAudioClicked;
+            if (_doorTouchBtn != null) _doorTouchBtn.clicked += HandleDoorToggleClicked;
             if (_closureContinueBtn != null) _closureContinueBtn.clicked += HandleClosureContinueClicked;
-            if (_closureGoGarageBtn != null) _closureGoGarageBtn.clicked += HandleGarageClicked;
-            if (boardingResolver != null) boardingResolver.OnStatusBannerUpdated += HandleStopNotice;
+            if (_closureGoGarageBtn != null) _closureGoGarageBtn.clicked += HandleConfirmClosureGoGarageClicked;
+            SubscribeRuntimeEvents(true);
             CircuitBoundaryTrigger.OnBoundaryNoticeRequested += ShowBoundaryNotice;
 
             _leftManipulator = new TouchHoldManipulator(pressed =>
@@ -491,12 +552,14 @@ namespace Quadradinho.UI
                 _touchRightHeld = pressed;
                 UpdateTouchSteer();
             });
+            _hornManipulator = new TouchHoldManipulator(HandleHornTouchChanged);
             _throttleManipulator = new TouchHoldManipulator(pressed => inputReader?.SetTouchThrottle(pressed ? 1f : 0f));
             _brakeManipulator = new TouchHoldManipulator(pressed => inputReader?.SetTouchBrake(pressed ? 1f : 0f));
             _handbrakeManipulator = new TouchHoldManipulator(pressed => inputReader?.SetTouchHandbrake(pressed));
 
             _steerLeftBtn?.AddManipulator(_leftManipulator);
             _steerRightBtn?.AddManipulator(_rightManipulator);
+            _hornTouchBtn?.AddManipulator(_hornManipulator);
             _throttleTouchBtn?.AddManipulator(_throttleManipulator);
             _brakeTouchBtn?.AddManipulator(_brakeManipulator);
             _handbrakeTouchBtn?.AddManipulator(_handbrakeManipulator);
@@ -517,13 +580,17 @@ namespace Quadradinho.UI
             if (_touchToggleButton != null) _touchToggleButton.clicked -= HandleTouchToggleClicked;
             if (_garageButton != null) _garageButton.clicked -= HandleGarageClicked;
             if (_closeDayButton != null) _closeDayButton.clicked -= HandleCloseDayClicked;
+            if (_fpsToggleButton != null) _fpsToggleButton.clicked -= HandleFpsToggleClicked;
+            if (_muteAudioButton != null) _muteAudioButton.clicked -= HandleMuteAudioClicked;
+            if (_doorTouchBtn != null) _doorTouchBtn.clicked -= HandleDoorToggleClicked;
             if (_closureContinueBtn != null) _closureContinueBtn.clicked -= HandleClosureContinueClicked;
-            if (_closureGoGarageBtn != null) _closureGoGarageBtn.clicked -= HandleGarageClicked;
-            if (boardingResolver != null) boardingResolver.OnStatusBannerUpdated -= HandleStopNotice;
+            if (_closureGoGarageBtn != null) _closureGoGarageBtn.clicked -= HandleConfirmClosureGoGarageClicked;
+            SubscribeRuntimeEvents(false);
             CircuitBoundaryTrigger.OnBoundaryNoticeRequested -= ShowBoundaryNotice;
 
             if (_steerLeftBtn != null && _leftManipulator != null) _steerLeftBtn.RemoveManipulator(_leftManipulator);
             if (_steerRightBtn != null && _rightManipulator != null) _steerRightBtn.RemoveManipulator(_rightManipulator);
+            if (_hornTouchBtn != null && _hornManipulator != null) _hornTouchBtn.RemoveManipulator(_hornManipulator);
             if (_throttleTouchBtn != null && _throttleManipulator != null) _throttleTouchBtn.RemoveManipulator(_throttleManipulator);
             if (_brakeTouchBtn != null && _brakeManipulator != null) _brakeTouchBtn.RemoveManipulator(_brakeManipulator);
             if (_handbrakeTouchBtn != null && _handbrakeManipulator != null) _handbrakeTouchBtn.RemoveManipulator(_handbrakeManipulator);
@@ -536,9 +603,11 @@ namespace Quadradinho.UI
 
         private void ApplySafeArea()
         {
-            _lastSafeArea = Screen.safeArea;
-            _lastScreenSize = new Vector2Int(Screen.width, Screen.height);
-            SafeAreaHelper.ApplySafeAreaPadding(_safeAreaContainer, baseSafeMarginPx, _simulatedSafeArea);
+            if (SafeAreaHelper.ApplySafeAreaPadding(_safeAreaContainer, baseSafeMarginPx, _simulatedSafeArea))
+            {
+                _lastSafeArea = Screen.safeArea;
+                _lastScreenSize = new Vector2Int(Screen.width, Screen.height);
+            }
         }
 
         private void UpdateTouchSteer()
@@ -586,6 +655,106 @@ namespace Quadradinho.UI
             else fuelSystem?.ToggleAc();
         }
 
+        private void HandleFpsToggleClicked()
+        {
+            _showFpsIndicator = !_showFpsIndicator;
+            RefreshFpsToggleButton();
+        }
+
+        private void HandleMuteAudioClicked()
+        {
+            ResolveAudioController();
+            if (audioController != null)
+            {
+                audioController.ToggleMute();
+            }
+            else
+            {
+                bool nextMuted = PlayerPrefs.GetInt(HiaceAudioController.MutePlayerPrefsKey, 0) != 1;
+                PlayerPrefs.SetInt(HiaceAudioController.MutePlayerPrefsKey, nextMuted ? 1 : 0);
+                PlayerPrefs.Save();
+            }
+            RefreshAudioMuteButton();
+        }
+
+        private void HandleHornTouchChanged(bool pressed)
+        {
+            inputReader?.SetTouchHorn(pressed);
+            if (inputReader == null)
+            {
+                ResolveAudioController();
+                audioController?.SetHornActive(pressed);
+            }
+        }
+
+        private void HandleDoorToggleClicked()
+        {
+            _isMockStateActive = false;
+            if (conductorBehavior == null && vehicleController != null)
+            {
+                conductorBehavior = vehicleController.GetComponent<AIConductorBehavior>();
+            }
+            if (conductorBehavior == null && fuelSystem != null)
+            {
+                conductorBehavior = fuelSystem.GetComponent<AIConductorBehavior>();
+            }
+
+            float liveSpeedKmh = vehicleController != null ? vehicleController.SpeedKmh : 0f;
+            IReadOnlyList<StopZoneController> stops = ResolveStopsList();
+            StopZoneController activeStop = null;
+            for (int i = 0; i < stops.Count; i++)
+            {
+                if (stops[i] != null && stops[i].IsPlayerInside)
+                {
+                    activeStop = stops[i];
+                    break;
+                }
+            }
+
+            if (activeStop != null)
+            {
+                if (liveSpeedKmh > 6.5f)
+                {
+                    HandleStopNotice($"Abrande abaixo de 6 km/h para abrir a porta em {activeStop.ActiveStopDisplayName}.");
+                    return;
+                }
+
+                bool toggled = activeStop.TryManualToggleDoor(conductorBehavior);
+                if (!toggled && conductorBehavior != null)
+                {
+                    conductorBehavior.ToggleSlidingDoor(activeStop.ActiveStopDisplayName);
+                }
+
+                if (conductorBehavior != null)
+                {
+                    HandleStopNotice(conductorBehavior.IsDoorOpen
+                        ? $"Porta aberta em {activeStop.ActiveStopDisplayName}."
+                        : $"Porta fechada em {activeStop.ActiveStopDisplayName}.");
+                }
+                RefreshDoorButtonState(true, liveSpeedKmh);
+                return;
+            }
+
+            if (liveSpeedKmh > 12f)
+            {
+                HandleStopNotice("Abrande a viatura para abrir a porta lateral em segurança.");
+                return;
+            }
+
+            if (conductorBehavior != null)
+            {
+                conductorBehavior.ToggleSlidingDoor("Via Urbana");
+                HandleStopNotice(conductorBehavior.IsDoorOpen ? "Porta lateral aberta." : "Porta lateral fechada.");
+                RefreshDoorButtonState(false, liveSpeedKmh);
+            }
+        }
+
+        private void HandleConfirmClosureGoGarageClicked()
+        {
+            CompanyFleetSession.ConfirmRoadClosureAndPersist();
+            HandleGarageClicked();
+        }
+
         private void HandleGarageClicked()
         {
             if (_isLoadingGarageScene)
@@ -619,17 +788,27 @@ namespace Quadradinho.UI
         {
             if (boardingResolver != null)
             {
-                Task<AuthoritativeDayClosureOutcome> task = boardingResolver.CompleteOperationalDayAsync();
-                if (task.IsCompletedSuccessfully)
+                _closeDayButton?.SetEnabled(false);
+                try
                 {
-                    AuthoritativeDayClosureOutcome outcome = task.Result;
-                    PresentClosureModal(outcome.EffectiveClosure, outcome.EventsPtAo);
+                    Task<AuthoritativeDayClosureOutcome> task = boardingResolver.CompleteOperationalDayAsync();
+                    if (task.IsCompletedSuccessfully)
+                    {
+                        _closeDayButton?.SetEnabled(true);
+                        AuthoritativeDayClosureOutcome outcome = task.Result;
+                        PresentClosureModal(outcome.EffectiveClosure, outcome.EventsPtAo);
+                    }
+                    else
+                    {
+                        _ = AwaitClosureModalAsync(task);
+                    }
+                    return;
                 }
-                else
+                catch (Exception ex)
                 {
-                    _ = AwaitClosureModalAsync(task);
+                    _closeDayButton?.SetEnabled(true);
+                    Debug.LogWarning($"[Quadradinho] Fallback local ao fechar dia na HUD: {ex.Message}");
                 }
-                return;
             }
 
             DailyClosureResult closure = conductorBehavior != null
@@ -645,9 +824,32 @@ namespace Quadradinho.UI
 
         private async Task AwaitClosureModalAsync(Task<AuthoritativeDayClosureOutcome> task)
         {
-            AuthoritativeDayClosureOutcome outcome = await task;
-            if (this == null) return;
-            PresentClosureModal(outcome.EffectiveClosure, outcome.EventsPtAo);
+            try
+            {
+                AuthoritativeDayClosureOutcome outcome = await task;
+                if (this == null) return;
+                PresentClosureModal(outcome.EffectiveClosure, outcome.EventsPtAo);
+            }
+            catch (Exception ex)
+            {
+                if (this == null) return;
+                Debug.LogWarning($"[Quadradinho] Erro assíncrono no fecho do dia ({ex.Message}); apresentando resumo local.");
+                DailyClosureResult fallback = conductorBehavior != null
+                    ? conductorBehavior.BuildDailyClosureResult()
+                    : DailyClosureService.ComputeReferenceDayClosure(
+                        fuelSystem != null && fuelSystem.ActiveSpec != null ? fuelSystem.ActiveSpec.fuelType : FuelType.Diesel,
+                        fuelSystem != null && fuelSystem.ActiveSpec != null ? fuelSystem.ActiveSpec.urbanConsumptionLitersPer100Km : 11.5,
+                        default,
+                        default);
+                PresentClosureModal(fallback, null);
+            }
+            finally
+            {
+                if (this != null)
+                {
+                    _closeDayButton?.SetEnabled(true);
+                }
+            }
         }
 
         private void PresentClosureModal(in DailyClosureResult closure, IReadOnlyList<string> eventsPtAo)
@@ -664,6 +866,160 @@ namespace Quadradinho.UI
             if (_closureModal != null)
             {
                 _closureModal.style.display = DisplayStyle.None;
+            }
+        }
+
+        private void ResolveAudioController()
+        {
+            if (audioController != null) return;
+            if (vehicleController != null) audioController = vehicleController.GetComponent<HiaceAudioController>();
+            if (audioController == null && fuelSystem != null) audioController = fuelSystem.GetComponent<HiaceAudioController>();
+            if (audioController == null) audioController = FindAnyObjectByType<HiaceAudioController>();
+        }
+
+        private void SubscribeRuntimeEvents(bool subscribe)
+        {
+            if (boardingResolver != null)
+            {
+                boardingResolver.OnStatusBannerUpdated -= HandleStopNotice;
+                if (subscribe) boardingResolver.OnStatusBannerUpdated += HandleStopNotice;
+            }
+            if (fuelSystem != null)
+            {
+                fuelSystem.OnRefueled -= HandleVehicleRefueled;
+                if (subscribe) fuelSystem.OnRefueled += HandleVehicleRefueled;
+            }
+            if (gameClock != null)
+            {
+                gameClock.OnOperationalShiftEnded -= HandleOperationalShiftEnded;
+                if (subscribe) gameClock.OnOperationalShiftEnded += HandleOperationalShiftEnded;
+            }
+            if (inputReader != null)
+            {
+                inputReader.OnToggleDoorRequested -= HandleDoorToggleClicked;
+                if (subscribe) inputReader.OnToggleDoorRequested += HandleDoorToggleClicked;
+            }
+            if (conductorBehavior != null)
+            {
+                conductorBehavior.OnSlidingDoorStateChanged -= HandleConductorDoorChanged;
+                conductorBehavior.OnFareCollected -= HandleConductorFareCollected;
+                if (subscribe)
+                {
+                    conductorBehavior.OnSlidingDoorStateChanged += HandleConductorDoorChanged;
+                    conductorBehavior.OnFareCollected += HandleConductorFareCollected;
+                }
+            }
+            if (audioController != null)
+            {
+                audioController.OnMuteChanged -= HandleAudioMuteChanged;
+                if (subscribe) audioController.OnMuteChanged += HandleAudioMuteChanged;
+            }
+        }
+
+        private void HandleVehicleRefueled(float litersAdded, decimal costKz)
+        {
+            if (litersAdded <= 0.05f || fuelSystem == null)
+            {
+                return;
+            }
+
+            ShowBoundaryNotice(
+                $"Abastecido: +{litersAdded:0.0} L • -{costKz:N0} Kz ({fuelSystem.EffectiveFuelPricePerLiterKz:0} Kz/L)",
+                3.5f);
+        }
+
+        private void HandleOperationalShiftEnded(int _)
+        {
+            if (_closureModal != null && _closureModal.style.display == DisplayStyle.Flex)
+            {
+                return;
+            }
+            HandleCloseDayClicked();
+        }
+
+        private void HandleConductorDoorChanged(bool _)
+        {
+            float liveSpeed = vehicleController != null ? vehicleController.SpeedKmh : 0f;
+            bool atStop = IsVehicleAtAnyStop();
+            RefreshDoorButtonState(atStop, liveSpeed);
+        }
+
+        private void HandleConductorFareCollected(int paxCount, decimal fareKz)
+        {
+            if (paxCount <= 0 || fareKz <= 0m)
+            {
+                return;
+            }
+            HandleStopNotice($"+{fareKz:N0} Kz ({paxCount} pax cobrados)");
+        }
+
+        private void HandleAudioMuteChanged(bool _)
+        {
+            RefreshAudioMuteButton();
+        }
+
+        private bool IsVehicleAtAnyStop()
+        {
+            IReadOnlyList<StopZoneController> stops = ResolveStopsList();
+            for (int i = 0; i < stops.Count; i++)
+            {
+                if (stops[i] != null && stops[i].IsPlayerInside)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private void RefreshFpsToggleButton()
+        {
+            if (_fpsToggleButton == null)
+            {
+                return;
+            }
+
+            _fpsToggleButton.EnableInClassList(ActiveChipClass, _showFpsIndicator);
+            if (_showFpsIndicator)
+            {
+                float frameMs = 1000f / Mathf.Max(1f, _fpsCurrent);
+                _fpsToggleButton.text = $"{Mathf.RoundToInt(_fpsCurrent)} FPS • {frameMs:0.0}ms";
+            }
+            else
+            {
+                _fpsToggleButton.text = "FPS";
+            }
+        }
+
+        private void RefreshAudioMuteButton()
+        {
+            if (_muteAudioButton == null)
+            {
+                return;
+            }
+
+            bool isMuted = audioController != null
+                ? audioController.IsMuted
+                : (PlayerPrefs.GetInt(HiaceAudioController.MutePlayerPrefsKey, 0) == 1);
+            _muteAudioButton.text = isMuted ? "Som: OFF" : "Som: ON";
+            _muteAudioButton.EnableInClassList(MutedChipClass, isMuted);
+        }
+
+        private void RefreshDoorButtonState(bool atStop, float liveSpeedKmh)
+        {
+            if (_doorTouchBtn == null)
+            {
+                return;
+            }
+
+            bool isOpen = conductorBehavior != null && conductorBehavior.IsDoorOpen;
+            _doorTouchBtn.EnableInClassList(OpenDoorClass, isOpen);
+            _doorTouchBtn.EnableInClassList(AtStopClass, !isOpen && atStop && liveSpeedKmh <= 6.5f);
+
+            if (_doorBtnLabel != null)
+            {
+                _doorBtnLabel.text = isOpen
+                    ? "ABERTA"
+                    : (atStop && liveSpeedKmh <= 6.5f ? "EMBARCAR" : "FECHADA");
             }
         }
 
@@ -1032,6 +1388,7 @@ namespace Quadradinho.UI
             bool atStop = activeIdx >= 0;
             bool approaching = !atStop && nearestIdx >= 0 && nearestDist <= 125f;
 
+            RefreshDoorButtonState(atStop, liveSpeedKmh);
             _minimapCard.EnableInClassList("is-at-stop", atStop);
             _minimapCard.EnableInClassList("is-approaching", approaching);
 

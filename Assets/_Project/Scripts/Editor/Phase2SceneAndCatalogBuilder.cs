@@ -384,6 +384,8 @@ namespace Quadradinho.Editor
                 showcase.transform.rotation = Quaternion.Euler(0f, 145f, 0f);
                 var rb = showcase.GetComponent<Rigidbody>();
                 if (rb != null) rb.isKinematic = true;
+                var showcaseAudio = showcase.GetComponent<HiaceAudioController>();
+                if (showcaseAudio != null) showcaseAudio.enabled = false;
             }
 
             var camGo = new GameObject("Main Camera");

@@ -39,6 +39,7 @@ namespace Quadradinho.Editor
         private const string PanelSettingsPath = "Assets/_Project/UI/QuadradinhoPanelSettings.asset";
         private const string HudUxmlPath = "Assets/_Project/UI/HUD/HiaceHUD.uxml";
         private const string CorridorCatalogPath = "Assets/_Project/Data/Corridors/CorridorCatalog.asset";
+        private const string VehicleCatalogPath = "Assets/_Project/Data/Vehicles/VehicleCatalog.asset";
         private const string WorldDataFolder = "Assets/_Project/Data/World";
 
         private const double DefaultOriginLat = -8.8147;
@@ -482,13 +483,14 @@ namespace Quadradinho.Editor
 
             GameObject hiaceGo = SpawnHiaceAndCameras(hiaceSnap, out HiaceWheelController wheelCtrl,
                 out HiaceFuelSystem fuelSys, out HiaceInputReader inputReader, out HiaceCameraController camCtrl,
-                out VehicleQualityComponent playerQual, out AIConductorBehavior playerCond);
+                out VehicleQualityComponent playerQual, out AIConductorBehavior playerCond,
+                out HiaceAudioController audioCtrl);
 
             StopZoneController[] stopZones = BuildPlayableStops(stopSnaps, gameClock, mats);
             WireBoardingResolverAndUgs(gameClock, dirLight, playerCond, playerFuelSystem: fuelSys, playerQual, stopZones);
             LuandaAmbientTrafficSystem trafficSystem = SetupAmbientTraffic(gameClock, hiaceGo, trafficSplines, mats);
             WireHud(wheelCtrl, fuelSys, inputReader, camCtrl, gameClock, playerCond, playerQual,
-                UnityEngine.Object.FindAnyObjectByType<BoardingResolverComponent>(), trafficSystem);
+                UnityEngine.Object.FindAnyObjectByType<BoardingResolverComponent>(), trafficSystem, audioCtrl);
 
             EnsureFolder("Assets/_Project", "Scenes");
             EditorSceneManager.SaveScene(scene, RealMapScenePath);
@@ -2906,7 +2908,8 @@ namespace Quadradinho.Editor
             out HiaceInputReader inputReader,
             out HiaceCameraController camCtrl,
             out VehicleQualityComponent playerQual,
-            out AIConductorBehavior playerCond)
+            out AIConductorBehavior playerCond,
+            out HiaceAudioController audioCtrl)
         {
             GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(HiacePrefabPath);
             if (prefab == null)
@@ -2936,6 +2939,7 @@ namespace Quadradinho.Editor
             camCtrl = hiace.GetComponent<HiaceCameraController>();
             playerQual = hiace.GetComponent<VehicleQualityComponent>();
             playerCond = hiace.GetComponent<AIConductorBehavior>();
+            audioCtrl = hiace.GetComponent<HiaceAudioController>();
 
             if (fuelSys != null)
             {
@@ -3168,10 +3172,12 @@ namespace Quadradinho.Editor
         {
             GameObject worldRoot = GameObject.Find("Phase2_WorldSystem") ?? new GameObject("Phase2_WorldSystem");
             CorridorCatalogSO corridorCatalog = AssetDatabase.LoadAssetAtPath<CorridorCatalogSO>(CorridorCatalogPath);
+            VehicleCatalogSO vehicleCatalog = AssetDatabase.LoadAssetAtPath<VehicleCatalogSO>(VehicleCatalogPath);
 
             var resolver = worldRoot.AddComponent<BoardingResolverComponent>();
             var rSo = new SerializedObject(resolver);
             if (corridorCatalog != null) rSo.FindProperty("corridorCatalog").objectReferenceValue = corridorCatalog;
+            if (vehicleCatalog != null) rSo.FindProperty("vehicleCatalog").objectReferenceValue = vehicleCatalog;
             if (clock != null) rSo.FindProperty("gameClock").objectReferenceValue = clock;
             if (dirLight != null) rSo.FindProperty("directionalSunLight").objectReferenceValue = dirLight;
             if (playerCond != null) rSo.FindProperty("playerConductor").objectReferenceValue = playerCond;
@@ -3204,7 +3210,8 @@ namespace Quadradinho.Editor
             AIConductorBehavior playerCond,
             VehicleQualityComponent playerQual,
             BoardingResolverComponent resolver,
-            LuandaAmbientTrafficSystem trafficSystem)
+            LuandaAmbientTrafficSystem trafficSystem,
+            HiaceAudioController audioCtrl = null)
         {
             PanelSettings panelSettings = AssetDatabase.LoadAssetAtPath<PanelSettings>(PanelSettingsPath);
             VisualTreeAsset hudUxml = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(HudUxmlPath);
@@ -3227,6 +3234,7 @@ namespace Quadradinho.Editor
             hudSo.FindProperty("vehicleQuality").objectReferenceValue = playerQual;
             hudSo.FindProperty("boardingResolver").objectReferenceValue = resolver;
             hudSo.FindProperty("ambientTraffic").objectReferenceValue = trafficSystem;
+            if (audioCtrl != null) hudSo.FindProperty("audioController").objectReferenceValue = audioCtrl;
             hudSo.ApplyModifiedPropertiesWithoutUndo();
 
             if (UnityEngine.Object.FindAnyObjectByType<UnityEngine.EventSystems.EventSystem>() == null)

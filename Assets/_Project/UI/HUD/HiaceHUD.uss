@@ -261,6 +261,8 @@
 
 .clock-row {
     flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     align-items: center;
     margin-bottom: 8px;
 }
@@ -269,6 +271,46 @@
     font-size: 16px;
     -unity-font-style: bold;
     color: var(--color-text-primary);
+}
+
+.hud-chip-btn {
+    background-color: var(--color-panel-alt);
+    color: var(--color-text-secondary);
+    border-radius: var(--radius-sm);
+    border-width: 1px;
+    border-color: var(--color-panel-border);
+    padding: 5px 10px;
+    margin-left: 8px;
+    margin-top: 0;
+    margin-right: 0;
+    margin-bottom: 0;
+    min-height: 36px;
+    font-size: 12px;
+    -unity-font-style: bold;
+    transition-duration: 0.12s;
+}
+
+.hud-chip-btn:hover {
+    background-color: var(--color-luanda-blue);
+    color: var(--color-text-primary);
+}
+
+.fps-toggle-btn.is-active {
+    background-color: rgba(14, 107, 168, 0.38);
+    border-color: rgba(56, 189, 248, 0.65);
+    color: #E0F2FE;
+}
+
+.audio-mute-btn {
+    background-color: rgba(6, 95, 70, 0.42);
+    border-color: rgba(16, 185, 129, 0.48);
+    color: #D1FAE5;
+}
+
+.audio-mute-btn.is-muted {
+    background-color: rgba(127, 29, 29, 0.56);
+    border-color: rgba(239, 68, 68, 0.55);
+    color: #FECACA;
 }
 
 .corridor-ticker-label {
@@ -319,6 +361,13 @@
     -unity-font-style: bold;
 }
 
+.camera-touch-btn {
+    min-width: 96px;
+    min-height: 70px;
+    justify-content: center;
+    padding: 8px 14px;
+}
+
 .flex-spacer {
     flex-grow: 1;
     align-items: center;
@@ -355,13 +404,34 @@
     align-items: flex-end;
 }
 
+.touch-cluster-col {
+    flex-direction: column;
+}
+
+.touch-cluster-left {
+    align-items: flex-start;
+}
+
+.touch-cluster-right {
+    align-items: flex-end;
+}
+
+.touch-row {
+    flex-direction: row;
+    align-items: flex-end;
+}
+
+.touch-row-top {
+    margin-bottom: 10px;
+}
+
 .touch-cluster-hidden {
     display: none;
 }
 
 .touch-btn {
-    width: 108px;
-    height: 108px;
+    width: 112px;
+    height: 112px;
     background-color: var(--color-touch-bg);
     border-radius: var(--radius-lg);
     border-width: 2px;
@@ -373,7 +443,7 @@
 }
 
 .touch-btn-pedal {
-    width: 122px;
+    width: 124px;
     height: 126px;
     padding: 8px;
     margin-right: 0;
@@ -381,10 +451,51 @@
 }
 
 .touch-btn-handbrake {
-    width: 84px;
-    height: 84px;
+    width: 90px;
+    height: 90px;
     margin-right: 0;
     margin-left: 0;
+}
+
+.touch-btn-horn {
+    width: 112px;
+    height: 84px;
+    background-color: rgba(180, 83, 9, 0.86);
+    border-color: rgba(251, 191, 36, 0.55);
+    padding: 6px 10px;
+    margin-right: 0;
+}
+
+.touch-btn-horn.touch-active {
+    background-color: rgba(245, 158, 11, 0.96);
+    border-color: var(--color-luanda-white);
+}
+
+.touch-btn-door {
+    width: 152px;
+    height: 84px;
+    background-color: rgba(15, 23, 36, 0.90);
+    border-color: rgba(148, 163, 184, 0.45);
+    padding: 6px 12px;
+    margin-top: 0;
+    margin-left: 0;
+    margin-right: 0;
+    margin-bottom: 0;
+}
+
+.touch-btn-door:hover {
+    background-color: rgba(30, 41, 59, 0.94);
+    border-color: rgba(255, 255, 255, 0.45);
+}
+
+.touch-btn-door.is-at-stop {
+    background-color: rgba(14, 107, 168, 0.90);
+    border-color: rgba(125, 211, 252, 0.85);
+}
+
+.touch-btn-door.is-open {
+    background-color: rgba(6, 95, 70, 0.94);
+    border-color: rgba(110, 231, 183, 0.90);
 }
 
 .touch-btn-brake {

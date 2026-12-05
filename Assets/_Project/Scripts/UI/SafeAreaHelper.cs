@@ -9,21 +9,21 @@ namespace Quadradinho.UI
     /// </summary>
     public static class SafeAreaHelper
     {
-        public static void ApplySafeAreaPadding(
+        public static bool ApplySafeAreaPadding(
             VisualElement container,
             float baseMarginPx = 20f,
             Rect? simulatedSafeAreaPixels = null)
         {
             if (container == null)
             {
-                return;
+                return false;
             }
 
             float panelWidth = container.layout.width;
             float panelHeight = container.layout.height;
             if (panelWidth <= 1f || panelHeight <= 1f)
             {
-                return;
+                return false;
             }
 
             float screenW = Mathf.Max(1, Screen.width);
@@ -39,6 +39,7 @@ namespace Quadradinho.UI
             container.style.paddingRight = baseMarginPx + (rightRatio * panelWidth);
             container.style.paddingTop = baseMarginPx + (topRatio * panelHeight);
             container.style.paddingBottom = baseMarginPx + (bottomRatio * panelHeight);
+            return true;
         }
     }
 }

@@ -58,8 +58,15 @@ namespace Quadradinho.Networking
 
             if (_gateway.CloudCodeModuleRpcEnabled)
             {
-                await _gateway.SyncProtectedCompanyStateAsync();
+                BackendGatewayResult<decimal> cloudState = await _gateway.SyncProtectedCompanyStateAsync();
                 if (!Application.isPlaying || this == null) return;
+
+                if (cloudState.Success && cloudState.ServedByCloud && cloudState.Payload > 0m)
+                {
+                    CompanyFleetSession.SyncAuthoritativeBalanceFromCloud(
+                        cloudState.Payload,
+                        CompanyFleetSession.Garage.CurrentDayNumber);
+                }
             }
 
             BackendGatewayResult<ActiveMarketShock> shockResult =

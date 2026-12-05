@@ -30,6 +30,8 @@ namespace Quadradinho.Vehicles
         private static ClosureLevel _closureLevel = ClosureLevel.Standard;
         private static ShortRoutePolicy _shortRoutePolicy = ShortRoutePolicy.FullRoute;
         private static ActiveMarketShock _currentMarketShock = ActiveMarketShock.CalmDay(1);
+        private static bool _enableOfflinePersistence = true;
+        private static bool _pendingRoadClosureNotice;
 
         public static event Action OnSessionUpdated;
 
@@ -48,8 +50,18 @@ namespace Quadradinho.Vehicles
             _closureLevel = ClosureLevel.Standard;
             _shortRoutePolicy = ShortRoutePolicy.FullRoute;
             _currentMarketShock = ActiveMarketShock.CalmDay(1);
+            _enableOfflinePersistence = true;
+            _pendingRoadClosureNotice = false;
             OnSessionUpdated = null;
         }
+
+        public static bool EnableOfflinePersistence
+        {
+            get => _enableOfflinePersistence;
+            set => _enableOfflinePersistence = value;
+        }
+
+        public static bool HasPendingRoadClosureNotice => _pendingRoadClosureNotice;
 
         public static GarageOperationsService Garage
         {
@@ -139,16 +151,42 @@ namespace Quadradinho.Vehicles
 
         public static void Initialize(VehicleCatalogSO vehicleCatalog, CrewCatalogSO crewCatalog, decimal? startingCashKz = null)
         {
-            _catalogAsset = vehicleCatalog;
-            _crewCatalogAsset = crewCatalog;
+            if (vehicleCatalog != null) _catalogAsset = vehicleCatalog;
+            if (crewCatalog != null) _crewCatalogAsset = crewCatalog;
 
             if (_garageService == null)
             {
                 _garageService = new GarageOperationsService(startingCashKz ?? DefaultStartingCapitalKz);
                 _leagueService = new AsyncLeagueService();
                 _backendGateway ??= new LocalAuthoritativeGateway();
-                _currentMarketShock = MarketSimulationEngine.RollDailyMarketShock(_garageService.CurrentDayNumber);
-                SeedStarterFleet();
+
+                string restoredActiveId = null;
+                LuandaCorridorId restoredCorridor = LuandaCorridorId.CircuitoCentral;
+                ClosureLevel restoredClosure = ClosureLevel.Standard;
+                ShortRoutePolicy restoredShortPolicy = ShortRoutePolicy.FullRoute;
+
+                bool restored = _enableOfflinePersistence && !startingCashKz.HasValue && LocalCompanySnapshotCache.TryRestore(
+                    _catalogAsset,
+                    _crewCatalogAsset,
+                    _garageService,
+                    out restoredActiveId,
+                    out restoredCorridor,
+                    out restoredClosure,
+                    out restoredShortPolicy);
+
+                if (restored)
+                {
+                    _activeVehicleInstanceId = restoredActiveId;
+                    _selectedCorridor = restoredCorridor;
+                    _closureLevel = restoredClosure;
+                    _shortRoutePolicy = restoredShortPolicy;
+                    _currentMarketShock = MarketSimulationEngine.RollDailyMarketShock(_garageService.CurrentDayNumber);
+                }
+                else
+                {
+                    _currentMarketShock = MarketSimulationEngine.RollDailyMarketShock(_garageService.CurrentDayNumber);
+                    SeedStarterFleet();
+                }
             }
 
             NotifyChanged();
@@ -229,8 +267,47 @@ namespace Quadradinho.Vehicles
             _currentMarketShock = outcome.NextDayShock;
             _lastClosureResult = outcome.EffectiveClosure;
             _lastDayEventsPtAo = outcome.EventsPtAo;
+            _pendingRoadClosureNotice = true;
+            PersistLocalSnapshot();
             NotifyChanged();
             return outcome;
+        }
+
+        public static void PersistLocalSnapshot()
+        {
+            if (!_enableOfflinePersistence || _garageService == null)
+            {
+                return;
+            }
+
+            LocalCompanySnapshotCache.Save(
+                _garageService,
+                _activeVehicleInstanceId,
+                _selectedCorridor,
+                _closureLevel,
+                _shortRoutePolicy);
+        }
+
+        public static void ConfirmRoadClosureAndPersist()
+        {
+            PersistLocalSnapshot();
+            _pendingRoadClosureNotice = true;
+            NotifyChanged();
+        }
+
+        public static bool ConsumePendingRoadClosureNotice()
+        {
+            bool hadPending = _pendingRoadClosureNotice;
+            _pendingRoadClosureNotice = false;
+            return hadPending;
+        }
+
+        public static void SyncAuthoritativeBalanceFromCloud(decimal balanceKz, int dayNumber)
+        {
+            EnsureInitialized();
+            _garageService.ApplyAuthoritativeCloudState(balanceKz, dayNumber);
+            PersistLocalSnapshot();
+            NotifyChanged();
         }
 
         public static void NotifyChanged()
@@ -245,6 +322,8 @@ namespace Quadradinho.Vehicles
         {
             _catalogAsset = vehicleCatalog;
             _crewCatalogAsset = crewCatalog;
+            _enableOfflinePersistence = false;
+            LocalCompanySnapshotCache.Clear();
             _garageService = new GarageOperationsService(startingCashKz);
             _leagueService = new AsyncLeagueService();
             _backendGateway = new LocalAuthoritativeGateway();
@@ -254,6 +333,7 @@ namespace Quadradinho.Vehicles
             _currentMarketShock = MarketSimulationEngine.RollDailyMarketShock(1);
             _lastClosureResult = null;
             _lastDayEventsPtAo = null;
+            _pendingRoadClosureNotice = false;
             SeedStarterFleet();
             NotifyChanged();
         }

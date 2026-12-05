@@ -1437,6 +1437,10 @@ PrefabInstance:
       propertyPath: m_Name
       value: ShowcaseHiace
       objectReference: {fileID: 0}
+    - target: {fileID: 1203043835514718920, guid: 3d89b8b88ac62ff46b9243e40ac96dbd, type: 3}
+      propertyPath: m_Enabled
+      value: 0
+      objectReference: {fileID: 0}
     - target: {fileID: 8319089562884414763, guid: 3d89b8b88ac62ff46b9243e40ac96dbd, type: 3}
       propertyPath: m_LocalPosition.x
       value: -2.4

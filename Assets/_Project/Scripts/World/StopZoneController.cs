@@ -70,6 +70,43 @@ namespace Quadradinho.World
 
         public event Action<string, int, int> OnPlayerBoardingResolved;
 
+        /// <summary>
+        /// Allows the player to manually open/close the sliding door inside this stop bay,
+        /// triggering immediate boarding/alighting when opened while stationary.
+        /// </summary>
+        public bool TryManualToggleDoor(AIConductorBehavior playerConductor)
+        {
+            if (playerConductor == null || !IsPlayerInside)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < _occupants.Count; i++)
+            {
+                OccupantState occ = _occupants[i];
+                if (occ.Conductor != playerConductor) continue;
+
+                float speed = occ.Wheel != null ? occ.Wheel.SpeedKmh : 0f;
+                if (speed > stopSpeedThresholdKmh)
+                {
+                    return false;
+                }
+
+                if (playerConductor.IsDoorOpen)
+                {
+                    playerConductor.CloseSlidingDoor();
+                    return true;
+                }
+
+                occ.ProcessedThisStop = false;
+                occ.NextEligibleTime = Time.time - 0.1f;
+                ResolveStopExchange();
+                return true;
+            }
+
+            return false;
+        }
+
         public void SetCorridorOverrides(string displayName, decimal fareKz)
         {
             _displayNameOverride = displayName;

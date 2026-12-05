@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.UIElements;
+using Quadradinho.Core;
 using Quadradinho.Economy;
 using Quadradinho.Vehicles;
 using Quadradinho.World;
@@ -91,6 +92,7 @@ namespace Quadradinho.UI
 
         private void Awake()
         {
+            RuntimeFrameRateBootstrap.ApplyFrameRateTargets();
             _panelRenderer = GetComponent<PanelRenderer>();
             CompanyFleetSession.Initialize(vehicleCatalog, crewCatalog);
             _selectedVehicleId = CompanyFleetSession.ActiveVehicleInstanceId;
@@ -169,7 +171,11 @@ namespace Quadradinho.UI
             ApplySafeArea();
             RefreshAll();
 
-            if (CompanyFleetSession.LastClosureResult.HasValue)
+            if (CompanyFleetSession.ConsumePendingRoadClosureNotice())
+            {
+                SetFeedback($"Fecho do dia confirmado • Novo saldo: {CompanyFleetSession.Garage.CompanyBalanceKz:N0} Kz");
+            }
+            else if (CompanyFleetSession.LastClosureResult.HasValue)
             {
                 DailyClosureResult res = CompanyFleetSession.LastClosureResult.Value;
                 ShowClosureSummaryModal(FormatClosureText(res, CompanyFleetSession.LastDayEventsPtAo));
@@ -342,9 +348,11 @@ namespace Quadradinho.UI
 
         private void ApplySafeArea()
         {
-            _lastSafeArea = Screen.safeArea;
-            _lastScreenSize = new Vector2Int(Screen.width, Screen.height);
-            SafeAreaHelper.ApplySafeAreaPadding(_safeAreaContainer, baseSafeMarginPx, _simulatedSafeArea);
+            if (SafeAreaHelper.ApplySafeAreaPadding(_safeAreaContainer, baseSafeMarginPx, _simulatedSafeArea))
+            {
+                _lastSafeArea = Screen.safeArea;
+                _lastScreenSize = new Vector2Int(Screen.width, Screen.height);
+            }
         }
 
         public void RefreshAll()
@@ -380,7 +388,7 @@ namespace Quadradinho.UI
 
             if (_driveCorridorBtn != null)
             {
-                _driveCorridorBtn.text = $"Sair para a Via ({activeCorridor.DisplayName}) ▶";
+                _driveCorridorBtn.text = $"Conduzir • {activeCorridor.DisplayName} ▶";
             }
 
             if (_balanceLabel != null)
@@ -681,6 +689,7 @@ namespace Quadradinho.UI
                 _selectedVehicleId = CompanyFleetSession.Garage.Fleet[CompanyFleetSession.Garage.Fleet.Count - 1].InstanceId;
             }
             ApplyResult(res);
+            CompanyFleetSession.PersistLocalSnapshot();
         }
 
         private void BuildWorkshopTab(FleetVehicleRecord v)
@@ -1111,6 +1120,10 @@ namespace Quadradinho.UI
 
         private void ApplyResult(GarageOperationResult result)
         {
+            if (result.Success)
+            {
+                CompanyFleetSession.PersistLocalSnapshot();
+            }
             SetFeedback(result.MessagePtAo);
             RefreshAll();
         }
@@ -1198,6 +1211,7 @@ namespace Quadradinho.UI
             sb.AppendLine($"Sobra Líquida Tripulação: {r.CrewRemainderKz:N0} Kz");
             sb.AppendLine($"  • Motorista (65%): {r.DriverShareKz:N0} Kz");
             sb.AppendLine($"  • Cobrador (35%): {r.ConductorShareKz:N0} Kz");
+            sb.AppendLine($"Caixa da Companhia: {CompanyFleetSession.Garage.CompanyBalanceKz:N0} Kz");
 
             if (events != null && events.Count > 0)
             {

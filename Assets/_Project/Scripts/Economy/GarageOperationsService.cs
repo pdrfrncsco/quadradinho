@@ -52,6 +52,43 @@ namespace Quadradinho.Economy
             CompanyBalanceKz = startingBalanceKz < 0m ? 0m : startingBalanceKz;
         }
 
+        /// <summary>
+        /// Hydrates the service from a validated snapshot (UGS Cloud Save Protected or offline fallback cache).
+        /// </summary>
+        public void RestoreSnapshot(decimal balanceKz, int currentDayNumber, IEnumerable<FleetVehicleRecord> fleetRecords)
+        {
+            CompanyBalanceKz = balanceKz < 0m ? 0m : balanceKz;
+            CurrentDayNumber = Math.Max(1, currentDayNumber);
+
+            if (fleetRecords != null)
+            {
+                _fleet.Clear();
+                foreach (FleetVehicleRecord record in fleetRecords)
+                {
+                    if (record != null)
+                    {
+                        _fleet.Add(record);
+                    }
+                }
+                _nextPlateSeq = 10 + _fleet.Count;
+            }
+        }
+
+        /// <summary>
+        /// Updates balance and day number from an authoritative UGS Cloud Code / Cloud Save response.
+        /// </summary>
+        public void ApplyAuthoritativeCloudState(decimal balanceKz, int currentDayNumber)
+        {
+            if (balanceKz >= 0m)
+            {
+                CompanyBalanceKz = balanceKz;
+            }
+            if (currentDayNumber >= 1)
+            {
+                CurrentDayNumber = currentDayNumber;
+            }
+        }
+
         public FleetVehicleRecord FindVehicle(string instanceId)
         {
             for (int i = 0; i < _fleet.Count; i++)

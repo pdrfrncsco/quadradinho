@@ -772,6 +772,39 @@ MeshFilter:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 83131763}
   m_Mesh: {fileID: 4300000, guid: d8946c374910733419ae2e0f2642dccb, type: 2}
+--- !u!114 &85662645 stripped
+MonoBehaviour:
+  m_CorrespondingSourceObject: {fileID: 1203043835514718920, guid: 3d89b8b88ac62ff46b9243e40ac96dbd, type: 3}
+  m_PrefabInstance: {fileID: 1802196676}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 14804240287c41e4395c226d909c5895, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Quadradinho.Vehicles::Quadradinho.Vehicles.HiaceAudioController
+--- !u!114 &85662646 stripped
+MonoBehaviour:
+  m_CorrespondingSourceObject: {fileID: 3470032602104169372, guid: 3d89b8b88ac62ff46b9243e40ac96dbd, type: 3}
+  m_PrefabInstance: {fileID: 1802196676}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 63e24a5fe137ecf46ad66190abcf3c13, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Quadradinho.Vehicles::Quadradinho.Vehicles.VehicleQualityComponent
+--- !u!114 &85662647 stripped
+MonoBehaviour:
+  m_CorrespondingSourceObject: {fileID: 7921875369590246942, guid: 3d89b8b88ac62ff46b9243e40ac96dbd, type: 3}
+  m_PrefabInstance: {fileID: 1802196676}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 88377055d730b98458553cbc4c09abe4, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Quadradinho.Vehicles::Quadradinho.Vehicles.AIConductorBehavior
 --- !u!1 &100309421
 GameObject:
   m_ObjectHideFlags: 0
@@ -407125,10 +407158,11 @@ MonoBehaviour:
   inputReader: {fileID: 1802196681}
   cameraController: {fileID: 1802196680}
   gameClock: {fileID: 1199991736}
-  conductorBehavior: {fileID: 0}
-  vehicleQuality: {fileID: 0}
+  conductorBehavior: {fileID: 85662647}
+  vehicleQuality: {fileID: 85662646}
   boardingResolver: {fileID: 2126150054}
   ambientTraffic: {fileID: 562123880}
+  audioController: {fileID: 85662645}
   garageSceneName: 01_Garage_Management
   showTouchControlsOnDesktop: 1
   baseSafeMarginPx: 20
@@ -414324,12 +414358,13 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Quadradinho.World::Quadradinho.World.BoardingResolverComponent
   corridorCatalog: {fileID: 11400000, guid: 59793f3de738f3f4a879aebccbd36867, type: 2}
+  vehicleCatalog: {fileID: 11400000, guid: 8068a679efe61bf49aa6933812592b5b, type: 2}
   corridorName: 01_Circuito_Central
   gameClock: {fileID: 1199991736}
   directionalSunLight: {fileID: 1355222986}
-  playerConductor: {fileID: 0}
+  playerConductor: {fileID: 85662647}
   playerFuelSystem: {fileID: 1802196682}
-  playerQuality: {fileID: 0}
+  playerQuality: {fileID: 85662646}
   stops:
   - {fileID: 1627265485}
   - {fileID: 346794303}

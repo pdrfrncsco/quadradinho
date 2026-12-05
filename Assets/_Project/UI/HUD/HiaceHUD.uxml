@@ -71,6 +71,8 @@
                 <ui:VisualElement name="actionsCard" class="actions-card">
                     <ui:VisualElement class="clock-row">
                         <ui:Label name="clockLabel" text="06:30 • CIRCUITO CENTRAL" class="clock-label" />
+                        <ui:Button name="fpsToggleButton" text="FPS" class="hud-chip-btn fps-toggle-btn" />
+                        <ui:Button name="muteAudioButton" text="Som: ON" class="hud-chip-btn audio-mute-btn" />
                     </ui:VisualElement>
                     <ui:Label name="corridorTickerLabel" text="Rádio Luanda: Circulação normal nos 6 corredores." class="corridor-ticker-label" />
                     <ui:Label name="routeRevenueLabel" text="Qualidade 72/100 • 0 Corridas • 0 Kz" class="route-revenue-label" />
@@ -79,7 +81,7 @@
                             <ui:VisualElement class="icon-24 icon-passengers" />
                             <ui:Label name="passengersBtnLabel" text="8/15 Pax" class="hud-action-btn-label" />
                         </ui:Button>
-                        <ui:Button name="cameraButton" class="hud-action-btn">
+                        <ui:Button name="cameraButton" class="hud-action-btn camera-touch-btn">
                             <ui:VisualElement class="icon-24 icon-camera" />
                             <ui:Label name="cameraBtnLabel" text="Câmara" class="hud-action-btn-label" />
                         </ui:Button>
@@ -104,14 +106,22 @@
 
             <!-- Bottom Row: Android Touch Controls + Speedometer -->
             <ui:VisualElement name="bottomRow" class="bottom-row" picking-mode="Ignore">
-                <ui:VisualElement name="leftTouchCluster" class="touch-cluster" picking-mode="Ignore">
-                    <ui:VisualElement name="steerLeftBtn" class="touch-btn">
-                        <ui:VisualElement class="icon-steer-left" picking-mode="Ignore" />
-                        <ui:Label text="ESQ" class="touch-btn-caption" picking-mode="Ignore" />
+                <ui:VisualElement name="leftTouchCluster" class="touch-cluster-col touch-cluster-left" picking-mode="Ignore">
+                    <ui:VisualElement class="touch-row touch-row-top" picking-mode="Ignore">
+                        <ui:VisualElement name="hornTouchBtn" class="touch-btn touch-btn-horn">
+                            <ui:Label text="BUZINA" class="touch-btn-caption" picking-mode="Ignore" />
+                            <ui:Label text="[H]" class="caption-label" picking-mode="Ignore" />
+                        </ui:VisualElement>
                     </ui:VisualElement>
-                    <ui:VisualElement name="steerRightBtn" class="touch-btn">
-                        <ui:VisualElement class="icon-steer-right" picking-mode="Ignore" />
-                        <ui:Label text="DIR" class="touch-btn-caption" picking-mode="Ignore" />
+                    <ui:VisualElement class="touch-row" picking-mode="Ignore">
+                        <ui:VisualElement name="steerLeftBtn" class="touch-btn">
+                            <ui:VisualElement class="icon-steer-left" picking-mode="Ignore" />
+                            <ui:Label text="ESQ" class="touch-btn-caption" picking-mode="Ignore" />
+                        </ui:VisualElement>
+                        <ui:VisualElement name="steerRightBtn" class="touch-btn">
+                            <ui:VisualElement class="icon-steer-right" picking-mode="Ignore" />
+                            <ui:Label text="DIR" class="touch-btn-caption" picking-mode="Ignore" />
+                        </ui:VisualElement>
                     </ui:VisualElement>
                 </ui:VisualElement>
 
@@ -130,21 +140,29 @@
                             <ui:Label name="gradeBadgeLabel" text="0%" class="grade-badge" />
                         </ui:VisualElement>
                     </ui:VisualElement>
-                    <ui:Label name="controlsHintLabel" text="WASD/Setas Conduzir • Espaço Travão • Tab/E Motor • C Câmara" class="controls-hint" />
+                    <ui:Label name="controlsHintLabel" text="WASD/Setas Conduzir • Espaço Travão • G Porta • H Buzina • C Câmara • R Abastecer" class="controls-hint" />
                 </ui:VisualElement>
 
-                <ui:VisualElement name="rightTouchCluster" class="touch-cluster" picking-mode="Ignore">
-                    <ui:VisualElement name="handbrakeTouchBtn" class="touch-btn touch-btn-handbrake">
-                        <ui:Label text="P" class="touch-btn-caption" picking-mode="Ignore" />
-                        <ui:Label text="MÃO" class="caption-label" picking-mode="Ignore" />
+                <ui:VisualElement name="rightTouchCluster" class="touch-cluster-col touch-cluster-right" picking-mode="Ignore">
+                    <ui:VisualElement class="touch-row touch-row-top" picking-mode="Ignore">
+                        <ui:Button name="doorTouchBtn" class="touch-btn touch-btn-door">
+                            <ui:Label text="PORTA" class="touch-btn-caption" picking-mode="Ignore" />
+                            <ui:Label name="doorBtnLabel" text="FECHADA" class="caption-label" picking-mode="Ignore" />
+                        </ui:Button>
                     </ui:VisualElement>
-                    <ui:VisualElement name="brakeTouchBtn" class="touch-btn touch-btn-pedal touch-btn-brake">
-                        <ui:Label text="TRAVÃO" class="touch-btn-caption" picking-mode="Ignore" />
-                        <ui:Label text="S / RÉ" class="caption-label" picking-mode="Ignore" />
-                    </ui:VisualElement>
-                    <ui:VisualElement name="throttleTouchBtn" class="touch-btn touch-btn-pedal touch-btn-throttle">
-                        <ui:Label text="ACELERAR" class="touch-btn-caption" picking-mode="Ignore" />
-                        <ui:Label text="W / GÁS" class="caption-label" picking-mode="Ignore" />
+                    <ui:VisualElement class="touch-row" picking-mode="Ignore">
+                        <ui:VisualElement name="handbrakeTouchBtn" class="touch-btn touch-btn-handbrake">
+                            <ui:Label text="P" class="touch-btn-caption" picking-mode="Ignore" />
+                            <ui:Label text="MÃO" class="caption-label" picking-mode="Ignore" />
+                        </ui:VisualElement>
+                        <ui:VisualElement name="brakeTouchBtn" class="touch-btn touch-btn-pedal touch-btn-brake">
+                            <ui:Label text="TRAVÃO" class="touch-btn-caption" picking-mode="Ignore" />
+                            <ui:Label text="S / RÉ" class="caption-label" picking-mode="Ignore" />
+                        </ui:VisualElement>
+                        <ui:VisualElement name="throttleTouchBtn" class="touch-btn touch-btn-pedal touch-btn-throttle">
+                            <ui:Label text="ACELERAR" class="touch-btn-caption" picking-mode="Ignore" />
+                            <ui:Label text="W / GÁS" class="caption-label" picking-mode="Ignore" />
+                        </ui:VisualElement>
                     </ui:VisualElement>
                 </ui:VisualElement>
             </ui:VisualElement>
@@ -158,7 +176,7 @@
                 <ui:Label name="closureModalBody" text="" class="closure-modal-body" />
                 <ui:VisualElement class="closure-modal-actions">
                     <ui:Button name="closureContinueBtn" text="Novo Turno na Via" class="hud-action-btn hud-action-btn-first" />
-                    <ui:Button name="closureGoGarageBtn" text="Voltar à Garagem" class="hud-action-btn hud-btn-closure" />
+                    <ui:Button name="closureGoGarageBtn" text="Confirmar Fecho → Garagem" class="hud-action-btn hud-btn-closure" />
                 </ui:VisualElement>
             </ui:VisualElement>
         </ui:VisualElement>

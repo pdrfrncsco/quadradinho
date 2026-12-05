@@ -19,6 +19,9 @@ namespace Quadradinho.World
         private CorridorCatalogSO corridorCatalog;
 
         [SerializeField]
+        private VehicleCatalogSO vehicleCatalog;
+
+        [SerializeField]
         private string corridorName = "01_Circuito_Central";
 
         [SerializeField]
@@ -76,6 +79,10 @@ namespace Quadradinho.World
 
         private void Start()
         {
+            if (CompanyFleetSession.Catalog == null && vehicleCatalog != null)
+            {
+                CompanyFleetSession.Initialize(vehicleCatalog, CompanyFleetSession.CrewCatalog);
+            }
             ApplyActiveCorridorConfiguration();
             SyncPlayerVehicleFromCompanySession();
         }
@@ -177,8 +184,12 @@ namespace Quadradinho.World
 
             if (playerFuelSystem != null)
             {
-                VehicleSpecSO spec = CompanyFleetSession.Catalog != null
-                    ? CompanyFleetSession.Catalog.FindById(active.Catalog.VehicleId)
+                VehicleCatalogSO effectiveCatalog = CompanyFleetSession.Catalog != null
+                    ? CompanyFleetSession.Catalog
+                    : vehicleCatalog;
+
+                VehicleSpecSO spec = effectiveCatalog != null
+                    ? effectiveCatalog.FindById(active.Catalog.VehicleId)
                     : null;
 
                 if (spec == null && playerFuelSystem.AvailableSpecs != null)

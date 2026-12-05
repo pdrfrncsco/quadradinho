@@ -34,6 +34,9 @@ namespace Quadradinho.Vehicles
 
         public event Action OnCrewTelemetryUpdated;
         public event Action<string> OnCrewAnnouncementPtAo;
+        public event Action<bool> OnSlidingDoorStateChanged;
+        public event Action<int, decimal> OnFareCollected;
+        public event Action<int> OnPassengersDisembarked;
 
         private void Awake()
         {
@@ -58,16 +61,38 @@ namespace Quadradinho.Vehicles
 
         public void OpenSlidingDoor(string stopName)
         {
+            bool changed = !IsDoorOpen;
             IsDoorOpen = true;
             ActiveStopName = stopName ?? string.Empty;
+            if (changed)
+            {
+                OnSlidingDoorStateChanged?.Invoke(true);
+            }
             OnCrewTelemetryUpdated?.Invoke();
         }
 
         public void CloseSlidingDoor()
         {
+            bool changed = IsDoorOpen;
             IsDoorOpen = false;
             ActiveStopName = string.Empty;
+            if (changed)
+            {
+                OnSlidingDoorStateChanged?.Invoke(false);
+            }
             OnCrewTelemetryUpdated?.Invoke();
+        }
+
+        public bool ToggleSlidingDoor(string stopName = "")
+        {
+            if (IsDoorOpen)
+            {
+                CloseSlidingDoor();
+                return false;
+            }
+
+            OpenSlidingDoor(stopName);
+            return true;
         }
 
         public int BoardPassengers(int requestedCount, decimal farePerPassengerKz, bool lotadorAssisted)
@@ -101,6 +126,7 @@ namespace Quadradinho.Vehicles
             string callout = boarded == 1
                 ? $"Cobrador: +1 passageiro ({collected:N0} Kz)."
                 : $"Cobrador: +{boarded} passageiros ({collected:N0} Kz).";
+            OnFareCollected?.Invoke(boarded, collected);
             OnCrewAnnouncementPtAo?.Invoke(callout);
             OnCrewTelemetryUpdated?.Invoke();
             return boarded;
@@ -131,6 +157,7 @@ namespace Quadradinho.Vehicles
                 DailyTripsCompleted++;
             }
 
+            OnPassengersDisembarked?.Invoke(disembarked);
             OnCrewAnnouncementPtAo?.Invoke($"Cobrador: desceram {disembarked} passageiros.");
             OnCrewTelemetryUpdated?.Invoke();
             return disembarked;

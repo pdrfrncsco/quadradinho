@@ -237,11 +237,33 @@ namespace Quadradinho.Vehicles
         {
             float speedFactor = Mathf.Clamp01(SpeedKmh / Mathf.Max(1f, spec.highSpeedSteerThresholdKmh));
             float maxAngle = Mathf.Lerp(spec.maxSteerAngleDeg, spec.highSpeedSteerAngleDeg, speedFactor);
-            float targetSteer = steerInput * maxAngle;
-            _currentSteerAngle = Mathf.MoveTowards(
-                _currentSteerAngle,
-                targetSteer,
-                spec.steerResponseSpeed * maxAngle * Time.fixedDeltaTime);
+
+            bool isTouch = inputReader != null && inputReader.IsTouchSteerActive;
+            float absInput = Mathf.Clamp01(Mathf.Abs(steerInput));
+            float curveExponent = isTouch ? 1.38f : 1.15f;
+            float shapedInput = Mathf.Sign(steerInput) * Mathf.Pow(absInput, curveExponent);
+            float targetSteer = shapedInput * maxAngle;
+
+            bool isReturningToCenter = absInput < 0.04f;
+            if (isReturningToCenter)
+            {
+                float returnSpeed = spec.steerResponseSpeed * Mathf.Lerp(1.05f, 1.35f, speedFactor) * maxAngle;
+                float moved = Mathf.MoveTowards(_currentSteerAngle, 0f, returnSpeed * Time.fixedDeltaTime);
+                float damped = Mathf.Lerp(_currentSteerAngle, 0f, Mathf.Clamp01(Time.fixedDeltaTime * (7.5f + speedFactor * 4.5f)));
+                _currentSteerAngle = Mathf.Abs(moved) < Mathf.Abs(damped) ? moved : damped;
+                if (Mathf.Abs(_currentSteerAngle) < 0.08f)
+                {
+                    _currentSteerAngle = 0f;
+                }
+            }
+            else
+            {
+                float responseScale = isTouch ? Mathf.Lerp(0.76f, 0.62f, speedFactor) : 1f;
+                _currentSteerAngle = Mathf.MoveTowards(
+                    _currentSteerAngle,
+                    targetSteer,
+                    spec.steerResponseSpeed * responseScale * maxAngle * Time.fixedDeltaTime);
+            }
 
             frontLeftCollider.steerAngle = _currentSteerAngle;
             frontRightCollider.steerAngle = _currentSteerAngle;

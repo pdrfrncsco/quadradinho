@@ -324,6 +324,13 @@ namespace Quadradinho.Editor
 
             var wheelController = root.AddComponent<HiaceWheelController>();
             root.AddComponent<HiaceCameraController>();
+            root.AddComponent<VehicleQualityComponent>();
+            root.AddComponent<AIConductorBehavior>();
+            var aiDriver = root.AddComponent<AIDriverController>();
+            var aiSo = new SerializedObject(aiDriver);
+            aiSo.FindProperty("aiEnabled").boolValue = false;
+            aiSo.ApplyModifiedPropertiesWithoutUndo();
+            root.AddComponent<HiaceAudioController>();
 
             // Colliders
             var collidersRoot = CreateChild(root.transform, "BodyColliders");
@@ -441,7 +448,9 @@ namespace Quadradinho.Editor
             tire.transform.SetParent(pivot.transform, false);
             tire.transform.localRotation = Quaternion.Euler(0f, 0f, 90f);
             tire.transform.localScale = new Vector3(0.69f, 0.11f, 0.69f);
-            tire.GetComponent<Renderer>().sharedMaterial = tireMat;
+            var tireRenderer = tire.GetComponent<Renderer>();
+            tireRenderer.sharedMaterial = tireMat;
+            tireRenderer.allowOcclusionWhenDynamic = false;
 
             var rim = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
             rim.name = "Rim";
@@ -449,7 +458,9 @@ namespace Quadradinho.Editor
             rim.transform.SetParent(pivot.transform, false);
             rim.transform.localRotation = Quaternion.Euler(0f, 0f, 90f);
             rim.transform.localScale = new Vector3(0.42f, 0.115f, 0.42f);
-            rim.GetComponent<Renderer>().sharedMaterial = rimMat;
+            var rimRenderer = rim.GetComponent<Renderer>();
+            rimRenderer.sharedMaterial = rimMat;
+            rimRenderer.allowOcclusionWhenDynamic = false;
 
             return pivot.transform;
         }
@@ -545,6 +556,7 @@ namespace Quadradinho.Editor
             hudSo.FindProperty("inputReader").objectReferenceValue = inputReader;
             hudSo.FindProperty("cameraController").objectReferenceValue = camCtrl;
             hudSo.FindProperty("gameClock").objectReferenceValue = gameClock;
+            hudSo.FindProperty("audioController").objectReferenceValue = hiace.GetComponent<HiaceAudioController>();
             hudSo.ApplyModifiedPropertiesWithoutUndo();
 
             EditorSceneManager.SaveScene(scene, ScenePath);
@@ -608,7 +620,9 @@ namespace Quadradinho.Editor
             go.transform.localPosition = localPos;
             go.transform.localRotation = Quaternion.Euler(localEuler);
             go.transform.localScale = localScale;
-            go.GetComponent<Renderer>().sharedMaterial = mat;
+            var meshRenderer = go.GetComponent<Renderer>();
+            meshRenderer.sharedMaterial = mat;
+            meshRenderer.allowOcclusionWhenDynamic = false;
         }
 
         private static void CreateStaticBox(
@@ -629,7 +643,9 @@ namespace Quadradinho.Editor
             go.transform.localPosition = localPos;
             go.transform.localScale = size;
             go.isStatic = true;
-            go.GetComponent<Renderer>().sharedMaterial = mat;
+            var meshRenderer = go.GetComponent<Renderer>();
+            meshRenderer.sharedMaterial = mat;
+            meshRenderer.allowOcclusionWhenDynamic = false;
         }
 
         private static T LoadOrCreateAsset<T>(string path) where T : ScriptableObject

@@ -67,6 +67,7 @@ namespace Quadradinho.Vehicles
 
         public event Action<VehicleSpecSO> OnSpecChanged;
         public event Action OnTelemetryUpdated;
+        public event Action<float, decimal> OnRefueled;
 
         private void Awake()
         {
@@ -179,7 +180,13 @@ namespace Quadradinho.Vehicles
 
         public void RefuelFull()
         {
+            float addedLiters = Mathf.Max(0f, TankCapacityLiters - CurrentFuelLiters);
             CurrentFuelLiters = TankCapacityLiters;
+            if (addedLiters > 0.05f)
+            {
+                decimal costKz = (decimal)addedLiters * EffectiveFuelPricePerLiterKz;
+                OnRefueled?.Invoke(addedLiters, costKz);
+            }
             OnTelemetryUpdated?.Invoke();
         }
 
