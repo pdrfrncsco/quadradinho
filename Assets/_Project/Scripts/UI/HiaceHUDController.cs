@@ -30,8 +30,10 @@ namespace Quadradinho.UI
         private const string MutedChipClass = "is-muted";
         private const string OpenDoorClass = "is-open";
         private const string AtStopClass = "is-at-stop";
+        private const string RefuelReadyClass = "is-refuel-ready";
         private const float MinimapRangeMeters = 360f;
         private const int MaxMinimapStopDots = 8;
+        private const int MaxMinimapFuelDots = 24;
         private const int MaxMinimapTrafficDots = 28;
 
         [Header("Scene References")]
@@ -128,13 +130,16 @@ namespace Quadradinho.UI
         private VisualElement _minimapCard;
         private VisualElement _minimapViewport;
         private VisualElement _minimapStopsLayer;
+        private VisualElement _minimapFuelLayer;
         private VisualElement _minimapTrafficLayer;
         private Label _trafficStateLabel;
         private Label _minimapStopLabel;
         private Label _minimapCompassLabel;
         private readonly List<VisualElement> _minimapStopDots = new List<VisualElement>(MaxMinimapStopDots);
+        private readonly List<VisualElement> _minimapFuelDots = new List<VisualElement>(MaxMinimapFuelDots);
         private readonly List<VisualElement> _minimapTrafficDots = new List<VisualElement>(MaxMinimapTrafficDots);
         private StopZoneController[] _fallbackStopsCache;
+        private FuelStationZone _activeReadyFuelStation;
 
         private VisualElement _steerLeftBtn;
         private VisualElement _steerRightBtn;
@@ -286,6 +291,8 @@ namespace Quadradinho.UI
             RefreshDoorButtonState(atStop: false, liveSpeedKmh: 0f);
             if (_closureModal != null) _closureModal.style.display = DisplayStyle.None;
             if (_stopNoticeLabel != null) _stopNoticeLabel.style.display = DisplayStyle.None;
+            _activeReadyFuelStation = null;
+            _refuelButton?.EnableInClassList(RefuelReadyClass, false);
             _boundaryNoticeTimer = 0f;
             if (_boundaryNoticeBanner != null) _boundaryNoticeBanner.style.display = DisplayStyle.None;
             SetTouchControlsVisible(true);
@@ -504,6 +511,7 @@ namespace Quadradinho.UI
             _minimapCard = root.Q<VisualElement>("minimapCard");
             _minimapViewport = root.Q<VisualElement>("minimapViewport");
             _minimapStopsLayer = root.Q<VisualElement>("minimapStopsLayer");
+            _minimapFuelLayer = root.Q<VisualElement>("minimapFuelLayer");
             _minimapTrafficLayer = root.Q<VisualElement>("minimapTrafficLayer");
             _trafficStateLabel = root.Q<Label>("trafficStateLabel");
             _minimapStopLabel = root.Q<Label>("minimapStopLabel");
@@ -541,6 +549,7 @@ namespace Quadradinho.UI
             if (_closureGoGarageBtn != null) _closureGoGarageBtn.clicked += HandleConfirmClosureGoGarageClicked;
             SubscribeRuntimeEvents(true);
             CircuitBoundaryTrigger.OnBoundaryNoticeRequested += ShowBoundaryNotice;
+            FuelStationZone.OnPlayerFuelZoneChanged += HandleFuelZoneChanged;
 
             _leftManipulator = new TouchHoldManipulator(pressed =>
             {
@@ -587,6 +596,7 @@ namespace Quadradinho.UI
             if (_closureGoGarageBtn != null) _closureGoGarageBtn.clicked -= HandleConfirmClosureGoGarageClicked;
             SubscribeRuntimeEvents(false);
             CircuitBoundaryTrigger.OnBoundaryNoticeRequested -= ShowBoundaryNotice;
+            FuelStationZone.OnPlayerFuelZoneChanged -= HandleFuelZoneChanged;
 
             if (_steerLeftBtn != null && _leftManipulator != null) _steerLeftBtn.RemoveManipulator(_leftManipulator);
             if (_steerRightBtn != null && _rightManipulator != null) _steerRightBtn.RemoveManipulator(_rightManipulator);
@@ -916,6 +926,30 @@ namespace Quadradinho.UI
             }
         }
 
+        private void HandleFuelZoneChanged(FuelStationZone station, bool isReady)
+        {
+            RefreshFuelStationPrompt(station != null && isReady ? station : null);
+        }
+
+        private void RefreshFuelStationPrompt(FuelStationZone readyStation)
+        {
+            _refuelButton?.EnableInClassList(RefuelReadyClass, readyStation != null);
+            if (readyStation != null && _activeReadyFuelStation != readyStation)
+            {
+                string msg = readyStation.BuildHudNoticeMessage();
+                ShowBoundaryNotice(msg, 4.5f);
+                if (!IsVehicleAtAnyStop())
+                {
+                    HandleStopNotice(msg);
+                }
+            }
+            else if (readyStation == null && _activeReadyFuelStation != null && !IsVehicleAtAnyStop())
+            {
+                HandleStopNotice(string.Empty);
+            }
+            _activeReadyFuelStation = readyStation;
+        }
+
         private void HandleVehicleRefueled(float litersAdded, decimal costKz)
         {
             if (litersAdded <= 0.05f || fuelSystem == null)
@@ -1162,6 +1196,19 @@ namespace Quadradinho.UI
             UpdateMassAndGradeLabels(totalMass, fuelSystem.PassengerCount, liveGrade);
 
             RefreshMinimapAndStops(liveSpeedKmh);
+
+            FuelStationZone readyFuel = null;
+            var stations = FuelStationZone.ActiveStations;
+            for (int i = 0; i < stations.Count; i++)
+            {
+                FuelStationZone st = stations[i];
+                if (st != null && st.IsPlayerInside && liveSpeedKmh <= st.RefuelSpeedThresholdKmh)
+                {
+                    readyFuel = st;
+                    break;
+                }
+            }
+            RefreshFuelStationPrompt(readyFuel);
         }
 
         private void UpdateMassAndGradeLabels(float totalMassKg, int passengerCount, float roadGrade)
@@ -1191,6 +1238,7 @@ namespace Quadradinho.UI
         private void InitializeMinimapPools()
         {
             _minimapStopDots.Clear();
+            _minimapFuelDots.Clear();
             _minimapTrafficDots.Clear();
 
             if (_minimapTrafficLayer != null)
@@ -1203,6 +1251,19 @@ namespace Quadradinho.UI
                     dot.style.display = DisplayStyle.None;
                     _minimapTrafficLayer.Add(dot);
                     _minimapTrafficDots.Add(dot);
+                }
+            }
+
+            if (_minimapFuelLayer != null)
+            {
+                _minimapFuelLayer.Clear();
+                for (int i = 0; i < MaxMinimapFuelDots; i++)
+                {
+                    var dot = new VisualElement { pickingMode = PickingMode.Ignore };
+                    dot.AddToClassList("minimap-fuel-dot");
+                    dot.style.display = DisplayStyle.None;
+                    _minimapFuelLayer.Add(dot);
+                    _minimapFuelDots.Add(dot);
                 }
             }
 
@@ -1252,6 +1313,11 @@ namespace Quadradinho.UI
                 {
                     _minimapStopDots[i].style.display = DisplayStyle.None;
                 }
+            }
+
+            for (int i = 0; i < _minimapFuelDots.Count; i++)
+            {
+                _minimapFuelDots[i].style.display = DisplayStyle.None;
             }
 
             for (int i = 0; i < _minimapTrafficDots.Count; i++)
@@ -1355,6 +1421,31 @@ namespace Quadradinho.UI
             for (int i = placedStops; i < _minimapStopDots.Count; i++)
             {
                 _minimapStopDots[i].style.display = DisplayStyle.None;
+            }
+
+            // Place pooled fuel station markers inside radar viewport
+            int placedFuel = 0;
+            IReadOnlyList<FuelStationZone> fuelStations = FuelStationZone.ActiveStations;
+            for (int i = 0; i < fuelStations.Count && placedFuel < _minimapFuelDots.Count; i++)
+            {
+                FuelStationZone st = fuelStations[i];
+                if (st == null) continue;
+                Vector3 delta = st.transform.position - playerPos;
+                delta.y = 0f;
+                if (delta.sqrMagnitude > (MinimapRangeMeters * 1.45f) * (MinimapRangeMeters * 1.45f)) continue;
+
+                float localR = Vector3.Dot(delta, playerRight);
+                float localF = Vector3.Dot(delta, playerFwd);
+                ProjectToRadar(localR, localF, vw, vh, clampToEdge: true, out float px, out float py);
+                VisualElement fDot = _minimapFuelDots[placedFuel];
+                fDot.style.left = px - 3.5f;
+                fDot.style.top = py - 3.5f;
+                fDot.style.display = DisplayStyle.Flex;
+                placedFuel++;
+            }
+            for (int i = placedFuel; i < _minimapFuelDots.Count; i++)
+            {
+                _minimapFuelDots[i].style.display = DisplayStyle.None;
             }
 
             // Place pooled ambient traffic markers

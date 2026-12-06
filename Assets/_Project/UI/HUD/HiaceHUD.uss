@@ -355,6 +355,12 @@
     scale: 0.96 0.96;
 }
 
+.hud-action-btn.is-refuel-ready {
+    background-color: rgba(180, 83, 9, 0.92);
+    border-color: #FDE68A;
+    color: #FEF3C7;
+}
+
 .hud-action-btn-label {
     color: var(--color-text-primary);
     font-size: 14px;
@@ -847,6 +853,17 @@
     height: 4px;
     border-radius: 2px;
     background-color: rgba(148, 163, 184, 0.75);
+}
+
+.minimap-fuel-dot {
+    position: absolute;
+    width: 7px;
+    height: 7px;
+    border-radius: 2px;
+    rotate: 45deg;
+    background-color: #F59E0B;
+    border-width: 1px;
+    border-color: #FEF3C7;
 }
 
 .minimap-stop-banner {

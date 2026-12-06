@@ -29,6 +29,8 @@ namespace Quadradinho.Editor
         private const string BackdropUrbanMatPath = "Assets/_Project/Materials/Mat_Luanda_BackdropUrban.mat";
         private const string SkyboxMatPath = "Assets/_Project/Materials/Mat_Luanda_Skybox.mat";
         private const string TerrainMatPath = "Assets/_Project/Materials/Mat_Luanda_Terrain.mat";
+        private const string IlhaHorizonMatPath = "Assets/_Project/Materials/Mat_Luanda_IlhaHorizon.mat";
+        private const string IlhaHorizonTexPath = "Assets/_Project/Data/Maps/Tex_Luanda_IlhaHorizon.png";
         private const string TerrainLayerAssetPath = "Assets/_Project/Data/Maps/Luanda_TerrainLayer.terrainlayer";
         private const string TerrainGroundTexturePath = "Assets/_Project/Data/Maps/Tex_Luanda_TerrainGround.png";
 
@@ -47,20 +49,20 @@ namespace Quadradinho.Editor
             new Vector2(-1015f, -320f),  // Praia do Bispo / Massano de Amorim west
             new Vector2(-1005f, -160f),
             new Vector2(-970f, 0f),      // Chicala South / Enseada do Bispo
-            new Vector2(-640f, 250f),
-            new Vector2(-595f, 368f),    // Rotunda Agostinho Neto / Ponte da Ilha approach
-            new Vector2(-460f, 368f),    // Fortaleza de São Miguel headland
-            new Vector2(-412f, 344f),
-            new Vector2(-355f, 255f),    // Av. 4 de Fevereiro (Marginal West)
-            new Vector2(-205f, 208f),    // Marginal Central
-            new Vector2(-60f, 232f),
-            new Vector2(95f, 292f),
-            new Vector2(185f, 368f),     // Marginal East / Porto approach
-            new Vector2(305f, 515f),     // Diogo Cão waterfront
-            new Vector2(500f, 475f),     // Zona Portuária
-            new Vector2(715f, 522f),     // Boavista corner
-            new Vector2(1180f, 685f),    // Rua da Boavista coast
-            new Vector2(1570f, 845f),    // Porto / Sonils wharf
+            new Vector2(-655f, 275f),
+            new Vector2(-608f, 388f),    // Rotunda Agostinho Neto / Fortaleza West
+            new Vector2(-495f, 412f),    // Fortaleza de São Miguel headland
+            new Vector2(-415f, 405f),
+            new Vector2(-372f, 275f),    // Av. 4 de Fevereiro (Marginal West)
+            new Vector2(-205f, 212f),    // Marginal Central
+            new Vector2(-60f, 236f),
+            new Vector2(95f, 298f),
+            new Vector2(185f, 378f),     // Marginal East / Porto approach
+            new Vector2(295f, 565f),     // Diogo Cão waterfront
+            new Vector2(490f, 540f),     // Zona Portuária
+            new Vector2(735f, 575f),     // Boavista corner
+            new Vector2(1080f, 655f),    // Rua da Boavista coast
+            new Vector2(1570f, 865f),    // Porto / Sonils wharf
             new Vector2(1940f, 975f),    // Sonils north jetty
             new Vector2(2050f, 1300f),   // Sambizanga / São Pedro bayfront
             new Vector2(2005f, 1600f),
@@ -247,82 +249,12 @@ namespace Quadradinho.Editor
 
         public static void SetRoadLandMask(List<LuandaGeoJsonRoadImporter.RoadFeatureData> roads)
         {
+            // MVP Núcleo Ouro: do NOT extend Terrain landmass out into the Baía de Luanda for Ilha de Luanda roads.
+            // Ilha de Luanda is rendered across the bay as a lightweight low-poly horizon silhouette (no Collider).
             _ilhaSegments.Clear();
             _ilhaGrid.Clear();
             _ilhaSearchBounds = default;
             _hasIlhaSegments = false;
-
-            if (roads == null || roads.Count == 0)
-            {
-                return;
-            }
-
-            float minX = float.MaxValue;
-            float maxX = float.MinValue;
-            float minZ = float.MaxValue;
-            float maxZ = float.MinValue;
-
-            for (int r = 0; r < roads.Count; r++)
-            {
-                var road = roads[r];
-                if (road.Points == null || road.Points.Length < 2) continue;
-
-                float radius = road.WidthMeters * 0.5f + 26f;
-                for (int i = 0; i < road.Points.Length - 1; i++)
-                {
-                    Vector2 a = new Vector2(road.Points[i].x, road.Points[i].z);
-                    Vector2 b = new Vector2(road.Points[i + 1].x, road.Points[i + 1].z);
-                    Vector2 mid = 0.5f * (a + b);
-
-                    if (Curve.SignedLandDistance(a.x, a.y) < 12f ||
-                        Curve.SignedLandDistance(b.x, b.y) < 12f ||
-                        Curve.SignedLandDistance(mid.x, mid.y) < 12f)
-                    {
-                        int segIndex = _ilhaSegments.Count;
-                        _ilhaSegments.Add(new IlhaCapsuleSegment(a, b, radius));
-
-                        float segMinX = Mathf.Min(a.x, b.x) - radius;
-                        float segMaxX = Mathf.Max(a.x, b.x) + radius;
-                        float segMinZ = Mathf.Min(a.y, b.y) - radius;
-                        float segMaxZ = Mathf.Max(a.y, b.y) + radius;
-
-                        if (segMinX < minX) minX = segMinX;
-                        if (segMaxX > maxX) maxX = segMaxX;
-                        if (segMinZ < minZ) minZ = segMinZ;
-                        if (segMaxZ > maxZ) maxZ = segMaxZ;
-
-                        int cx0 = Mathf.FloorToInt(segMinX / IlhaCorridorCellSize);
-                        int cx1 = Mathf.FloorToInt(segMaxX / IlhaCorridorCellSize);
-                        int cz0 = Mathf.FloorToInt(segMinZ / IlhaCorridorCellSize);
-                        int cz1 = Mathf.FloorToInt(segMaxZ / IlhaCorridorCellSize);
-
-                        for (int cz = cz0; cz <= cz1; cz++)
-                        {
-                            for (int cx = cx0; cx <= cx1; cx++)
-                            {
-                                long key = PackCellKey(cx, cz);
-                                if (!_ilhaGrid.TryGetValue(key, out List<int> list))
-                                {
-                                    list = new List<int>(8);
-                                    _ilhaGrid[key] = list;
-                                }
-                                list.Add(segIndex);
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (_ilhaSegments.Count > 0)
-            {
-                _hasIlhaSegments = true;
-                Vector3 center = new Vector3(0.5f * (minX + maxX), 0f, 0.5f * (minZ + maxZ));
-                Vector3 size = new Vector3(
-                    (maxX - minX) + IlhaSearchMarginMeters * 2f,
-                    10f,
-                    (maxZ - minZ) + IlhaSearchMarginMeters * 2f);
-                _ilhaSearchBounds = new Bounds(center, size);
-            }
         }
 
         public static float MainlandSignedLandDistance(float x, float z)
@@ -472,6 +404,18 @@ namespace Quadradinho.Editor
 
             TerrainLayer layer = EnsureTerrainLayer();
             terrainData.terrainLayers = new[] { layer };
+            int alphaRes = terrainData.alphamapResolution;
+            var alphas = new float[alphaRes, alphaRes, 1];
+            for (int az = 0; az < alphaRes; az++)
+            {
+                for (int ax = 0; ax < alphaRes; ax++)
+                {
+                    alphas[az, ax, 0] = 1f;
+                }
+            }
+            terrainData.SetAlphamaps(0, 0, alphas);
+            terrainData.RefreshPrototypes();
+            terrainData.SetBaseMapDirty();
 
             var worldHeights = new float[res, res];
             float minX = landBounds.min.x;
@@ -828,10 +772,10 @@ namespace Quadradinho.Editor
         {
             Bounds playableLandBounds = terrainCtx.LandBounds;
 
-            // Legacy decorative Ilha_de_Luanda removed: the real GeoJSON Ilha de Luanda road corridor
-            // is integrated directly into Luanda_Terrain and navigable in Play Mode.
+            // 1. Lightweight low-poly Ilha_de_Luanda horizon silhouette across Baía de Luanda (0 colliders, 1 draw call)
+            BuildLowPolyIlhaDeLuandaSilhouette();
 
-            // 1. VistaTerrain_Backdrop (3 km extension North, East, South seamlessly stitched to Terrain edges; 1 draw call, 0 colliders)
+            // 2. VistaTerrain_Backdrop (3 km extension North, East, South seamlessly stitched to Terrain edges; 1 draw call, 0 colliders)
             BuildVistaTerrainBackdrop(terrainCtx, groundMat);
 
             // 3. Distant Urban Backdrop Silhouettes per Quadrant (North, East, South — 1 combined mesh each = 3 draw calls total)
@@ -865,7 +809,226 @@ namespace Quadradinho.Editor
                 roadClearanceSegments,
                 backdropUrbanMat);
 
-            return new HorizonBuildSummary(playableLandBounds, northCount, eastCount, southCount, 3);
+            return new HorizonBuildSummary(playableLandBounds, northCount, eastCount, southCount, 4);
+        }
+
+        private static void BuildLowPolyIlhaDeLuandaSilhouette()
+        {
+            Material ilhaMat = EnsureIlhaHorizonMaterial();
+            var ilhaRoot = new GameObject("Ilha_de_Luanda");
+            ilhaRoot.isStatic = true;
+
+            // Curved sand spit across the Baía de Luanda (from Ponte da Ilha / Chicala headland NNE toward open Atlantic)
+            Vector2[] spitControl =
+            {
+                new Vector2(-535f, 455f),
+                new Vector2(-525f, 540f),
+                new Vector2(-470f, 675f),
+                new Vector2(-410f, 895f),
+                new Vector2(-325f, 1220f),
+                new Vector2(-215f, 1620f),
+                new Vector2(-95f, 2020f)
+            };
+            Vector2[] spine = SampleCatmullRom(spitControl, subdivisionsPerSegment: 4);
+
+            var pieces = new List<Mesh>(160);
+            float crestY = BayWaterY + 1.15f;
+            float baseY = BayWaterY - 0.85f;
+            float stripHalfW = 34f;
+
+            // 1. Continuous sand strip with sloped beach skirts (quadrant 0 = sand)
+            var sandVerts = new List<Vector3>(spine.Length * 4);
+            var sandNorms = new List<Vector3>(spine.Length * 4);
+            var sandUvs = new List<Vector2>(spine.Length * 4);
+            var sandTris = new List<int>((spine.Length - 1) * 18);
+
+            for (int i = 0; i < spine.Length; i++)
+            {
+                Vector2 fwd = (i < spine.Length - 1 ? spine[i + 1] - spine[i] : spine[i] - spine[i - 1]).normalized;
+                Vector2 right = new Vector2(fwd.y, -fwd.x);
+                float taper = (i == 0 || i == spine.Length - 1) ? 0.55f : 1.0f;
+                float hw = stripHalfW * taper;
+                float innerHw = hw * 0.65f;
+
+                Vector2 pLOuter = spine[i] - right * hw;
+                Vector2 pLInner = spine[i] - right * innerHw;
+                Vector2 pRInner = spine[i] + right * innerHw;
+                Vector2 pROuter = spine[i] + right * hw;
+
+                sandVerts.Add(new Vector3(pLOuter.x, baseY, pLOuter.y));
+                sandVerts.Add(new Vector3(pLInner.x, crestY, pLInner.y));
+                sandVerts.Add(new Vector3(pRInner.x, crestY, pRInner.y));
+                sandVerts.Add(new Vector3(pROuter.x, baseY, pROuter.y));
+
+                sandNorms.Add(new Vector3(-right.x, 0.45f, -right.y).normalized);
+                sandNorms.Add(Vector3.up);
+                sandNorms.Add(Vector3.up);
+                sandNorms.Add(new Vector3(right.x, 0.45f, right.y).normalized);
+
+                for (int k = 0; k < 4; k++)
+                {
+                    sandUvs.Add(new Vector2(0.25f, 0.25f));
+                }
+
+                if (i < spine.Length - 1)
+                {
+                    int r0 = i * 4;
+                    int r1 = (i + 1) * 4;
+                    for (int s = 0; s < 3; s++)
+                    {
+                        sandTris.Add(r0 + s);
+                        sandTris.Add(r1 + s);
+                        sandTris.Add(r0 + s + 1);
+                        sandTris.Add(r0 + s + 1);
+                        sandTris.Add(r1 + s);
+                        sandTris.Add(r1 + s + 1);
+                    }
+                }
+            }
+
+            var sandMesh = new Mesh { name = "Ilha_SandStrip" };
+            sandMesh.SetVertices(sandVerts);
+            sandMesh.SetNormals(sandNorms);
+            sandMesh.SetUVs(0, sandUvs);
+            sandMesh.SetTriangles(sandTris, 0);
+            pieces.Add(sandMesh);
+
+            // 2. Low-poly villas/resorts (quadrant 3: top-right) + coastal palm trees (quadrant 1/2)
+            for (int i = 1; i < spine.Length - 1; i++)
+            {
+                Vector2 fwd = (spine[i + 1] - spine[i - 1]).normalized;
+                Vector2 right = new Vector2(fwd.y, -fwd.x);
+                Quaternion rot = Quaternion.LookRotation(new Vector3(fwd.x, 0f, fwd.y), Vector3.up);
+
+                int hash = Mathf.Abs(i * 73856093 ^ 1961);
+                if (i % 2 == 0)
+                {
+                    float lateral = ((hash % 3) - 1) * 8.5f;
+                    float w = 8f + (hash % 5);
+                    float d = 10f + ((hash / 5) % 6);
+                    float h = 3.8f + ((hash / 11) % 4) * 1.1f;
+                    Vector2 bp = spine[i] + right * lateral;
+                    pieces.Add(CreateAtlasBoxMesh(
+                        new Vector3(bp.x, crestY + h * 0.5f - 0.35f, bp.y),
+                        rot,
+                        new Vector3(w, h + 0.7f, d),
+                        uvCenter: new Vector2(0.75f, 0.75f)));
+                }
+
+                // Palm pair flanking the sand ridge
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    if ((i + (side > 0 ? 1 : 0)) % 2 != 0) continue;
+                    float palmLateral = side * (13f + (hash % 6));
+                    Vector2 pp = spine[i] + right * palmLateral;
+                    float trunkH = 6.2f + (hash % 3) * 0.9f;
+                    pieces.Add(CreateAtlasBoxMesh(
+                        new Vector3(pp.x, crestY + trunkH * 0.5f - 0.25f, pp.y),
+                        rot,
+                        new Vector3(0.45f, trunkH, 0.45f),
+                        uvCenter: new Vector2(0.75f, 0.25f)));
+
+                    Vector3 crownCenter = new Vector3(pp.x, crestY + trunkH - 0.15f, pp.y);
+                    for (int f = 0; f < 2; f++)
+                    {
+                        pieces.Add(CreateAtlasBoxMesh(
+                            crownCenter,
+                            rot * Quaternion.Euler(12f, f * 90f, 0f),
+                            new Vector3(0.95f, 0.30f, 4.2f),
+                            uvCenter: new Vector2(0.25f, 0.75f)));
+                    }
+                    pieces.Add(CreateAtlasBoxMesh(
+                        crownCenter + Vector3.up * 0.35f,
+                        rot,
+                        new Vector3(1.8f, 0.65f, 1.8f),
+                        uvCenter: new Vector2(0.25f, 0.75f)));
+                }
+            }
+
+            CreateCombinedStaticVisualChild(
+                ilhaRoot.transform,
+                "Ilha_de_Luanda_Silhouette",
+                pieces,
+                ilhaMat,
+                "Ilha_de_Luanda_Silhouette_Mesh",
+                castShadows: false,
+                receiveShadows: false);
+        }
+
+        private static Mesh CreateAtlasBoxMesh(Vector3 center, Quaternion rotation, Vector3 size, Vector2 uvCenter)
+        {
+            Mesh mesh = CreateRotatedBoxMesh(center, rotation, size);
+            Vector2[] uvs = mesh.uv;
+            for (int i = 0; i < uvs.Length; i++)
+            {
+                uvs[i] = uvCenter;
+            }
+            mesh.uv = uvs;
+            return mesh;
+        }
+
+        private static Material EnsureIlhaHorizonMaterial()
+        {
+            Texture2D atlas = EnsureIlhaHorizonTexture();
+            Shader urpLit = Shader.Find("Universal Render Pipeline/Lit");
+            var mat = AssetDatabase.LoadAssetAtPath<Material>(IlhaHorizonMatPath);
+            if (mat == null)
+            {
+                mat = new Material(urpLit);
+                AssetDatabase.CreateAsset(mat, IlhaHorizonMatPath);
+            }
+            if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", Color.white);
+            if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", atlas);
+            if (mat.HasProperty("_MainTex")) mat.SetTexture("_MainTex", atlas);
+            if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", 0f);
+            if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", 0.14f);
+            EditorUtility.SetDirty(mat);
+            return mat;
+        }
+
+        private static Texture2D EnsureIlhaHorizonTexture()
+        {
+            const int size = 32;
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, mipChain: false);
+            var pixels = new Color32[size * size];
+
+            Color32 sand = new Color32(217, 195, 152, 255);       // bottom-left (u<0.5, v<0.5)
+            Color32 trunk = new Color32(105, 77, 56, 255);        // bottom-right (u>=0.5, v<0.5)
+            Color32 palmGreen = new Color32(47, 122, 62, 255);    // top-left (u<0.5, v>=0.5)
+            Color32 villaWarm = new Color32(236, 226, 208, 255);  // top-right (u>=0.5, v>=0.5)
+
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    bool right = x >= size / 2;
+                    bool top = y >= size / 2;
+                    pixels[y * size + x] = !top
+                        ? (!right ? sand : trunk)
+                        : (!right ? palmGreen : villaWarm);
+                }
+            }
+
+            tex.SetPixels32(pixels);
+            tex.Apply();
+
+            string fullPngPath = Path.Combine(
+                Directory.GetParent(Application.dataPath)?.FullName ?? string.Empty,
+                IlhaHorizonTexPath.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(fullPngPath) ?? string.Empty);
+            File.WriteAllBytes(fullPngPath, tex.EncodeToPNG());
+            UnityEngine.Object.DestroyImmediate(tex);
+
+            AssetDatabase.ImportAsset(IlhaHorizonTexPath, ImportAssetOptions.ForceUpdate);
+            if (AssetImporter.GetAtPath(IlhaHorizonTexPath) is TextureImporter importer)
+            {
+                importer.sRGBTexture = true;
+                importer.filterMode = FilterMode.Point;
+                importer.wrapMode = TextureWrapMode.Clamp;
+                importer.SaveAndReimport();
+            }
+
+            return AssetDatabase.LoadAssetAtPath<Texture2D>(IlhaHorizonTexPath);
         }
 
         private static float ApplyFlatBaseCoastalTransition(float wx, float wz)
@@ -1607,6 +1770,13 @@ namespace Quadradinho.Editor
             {
                 mat.shader = terrainLit;
             }
+            mat.EnableKeyword("_TERRAIN_INSTANCED_PERPIXEL_NORMAL");
+            if (mat.HasProperty("_EnableInstancedPerPixelNormal")) mat.SetFloat("_EnableInstancedPerPixelNormal", 1f);
+            if (mat.HasProperty("_Splat0")) mat.SetTexture("_Splat0", null);
+            if (mat.HasProperty("_MainTex")) mat.SetTexture("_MainTex", null);
+            if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", new Color(0.459f, 0.435f, 0.396f, 1f)); // #756F65
+            if (mat.HasProperty("_Smoothness0")) mat.SetFloat("_Smoothness0", 0.08f);
+            if (mat.HasProperty("_Metallic0")) mat.SetFloat("_Metallic0", 0f);
             EditorUtility.SetDirty(mat);
             return mat;
         }
@@ -1624,8 +1794,24 @@ namespace Quadradinho.Editor
             layer.tileSize = new Vector2(UvTileMeters, UvTileMeters);
             layer.tileOffset = Vector2.zero;
             layer.metallic = 0f;
-            layer.smoothness = 0.16f;
+            layer.smoothness = 0.08f;
+            layer.diffuseRemapMin = Vector4.zero;
+            layer.diffuseRemapMax = Vector4.one;
+
+            var layerSo = new SerializedObject(layer);
+            SerializedProperty smoothnessSrc = layerSo.FindProperty("m_SmoothnessSource");
+            if (smoothnessSrc != null)
+            {
+                smoothnessSrc.intValue = 2; // Constant smoothness (avoids diffuse alpha 1.0 specular snow glare)
+            }
+            SerializedProperty smoothnessProp = layerSo.FindProperty("m_Smoothness");
+            if (smoothnessProp != null)
+            {
+                smoothnessProp.floatValue = 0.08f;
+            }
+            layerSo.ApplyModifiedPropertiesWithoutUndo();
             EditorUtility.SetDirty(layer);
+            AssetDatabase.SaveAssets();
             return layer;
         }
 
@@ -1635,15 +1821,15 @@ namespace Quadradinho.Editor
             var tex = new Texture2D(size, size, TextureFormat.RGBA32, mipChain: true);
             var pixels = new Color32[size * size];
 
-            // Match Mat_Luanda_Ground _BaseColor (0.431, 0.416, 0.388) with subtle organic soil grain
+            // Urban soil tone (#756F65 / #6E6A63) with matte alpha (20/255 ~ 0.08 smoothness)
             var rng = new System.Random(1975);
             for (int i = 0; i < pixels.Length; i++)
             {
-                int delta = rng.Next(-6, 7);
-                byte r = (byte)Mathf.Clamp(110 + delta, 0, 255);
-                byte g = (byte)Mathf.Clamp(106 + delta, 0, 255);
-                byte b = (byte)Mathf.Clamp(99 + delta, 0, 255);
-                pixels[i] = new Color32(r, g, b, 255);
+                int delta = rng.Next(-5, 6);
+                byte r = (byte)Mathf.Clamp(114 + delta, 0, 255);
+                byte g = (byte)Mathf.Clamp(109 + delta, 0, 255);
+                byte b = (byte)Mathf.Clamp(100 + delta, 0, 255);
+                pixels[i] = new Color32(r, g, b, 20);
             }
 
             tex.SetPixels32(pixels);

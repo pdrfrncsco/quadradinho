@@ -61,6 +61,7 @@
                             <ui:VisualElement class="minimap-cross-v" picking-mode="Ignore" />
                             <ui:Label name="minimapCompassLabel" text="N" class="minimap-compass" picking-mode="Ignore" />
                             <ui:VisualElement name="minimapTrafficLayer" class="minimap-overlay-layer" picking-mode="Ignore" />
+                            <ui:VisualElement name="minimapFuelLayer" class="minimap-overlay-layer" picking-mode="Ignore" />
                             <ui:VisualElement name="minimapStopsLayer" class="minimap-overlay-layer" picking-mode="Ignore" />
                             <ui:VisualElement name="minimapPlayerMarker" class="minimap-player-marker" picking-mode="Ignore" />
                         </ui:VisualElement>

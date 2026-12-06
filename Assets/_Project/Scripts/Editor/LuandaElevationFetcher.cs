@@ -23,10 +23,10 @@ namespace Quadradinho.Editor
         private const string OpenMeteoEndpoint = "https://api.open-meteo.com/v1/elevation";
 
         public const int GridResolution = 41;
-        public const double GridMinLat = -8.8520;
-        public const double GridMaxLat = -8.7680;
-        public const double GridMinLon = 13.2000;
-        public const double GridMaxLon = 13.2900;
+        public const double GridMinLat = -8.8620;
+        public const double GridMaxLat = -8.7980;
+        public const double GridMinLon = 13.2100;
+        public const double GridMaxLon = 13.2680;
 
         private const int MaxCoordsPerBatch = 100;
         private const double MetersPerDegreeLat = 111320.0;
@@ -330,21 +330,9 @@ namespace Quadradinho.Editor
 
         private static float EvaluateDeterministicLuandaAltitude(double lat, double lon)
         {
-            // Ilha de Luanda sand spit & Chicala bar running diagonally NNE from (-8.807, 13.2226) to (-8.767, 13.2574).
-            // Never return submerged 0m along the Ilha strip; keep dry coastal relief (1.5m - 3.0m).
-            if (lat >= -8.808 && lat <= -8.767)
-            {
-                double ilhaCenterLon = 13.2226 + (lat - (-8.807)) * 0.87;
-                double ilhaOffset = Math.Abs(lon - ilhaCenterLon);
-                if (ilhaOffset <= 0.0045)
-                {
-                    float crestFactor = 1f - Mathf.Clamp01((float)(ilhaOffset / 0.0045));
-                    return Mathf.Lerp(1.5f, 3.0f, Mathf.SmoothStep(0f, 1f, crestFactor));
-                }
-            }
-
-            // Mainland coastline curve from Samba/Corimba south (-8.852) -> Praia do Bispo (-8.818) ->
-            // Av. 4 de Fevereiro Marginal (-8.810) -> Porto/Boavista -> Sonils/Sambizanga north (-8.768).
+            // Mainland coastline curve from Samba/Aeroporto south (-8.862) -> Praia do Bispo (-8.818) ->
+            // Av. 4 de Fevereiro Marginal (-8.810) -> Porto/Boavista (-8.798).
+            // Baía de Luanda & Ilha remain submerged (0m) in Terrain; Ilha is rendered as a low-poly horizon silhouette.
             double shorelineLon;
             if (lat < -8.814)
             {

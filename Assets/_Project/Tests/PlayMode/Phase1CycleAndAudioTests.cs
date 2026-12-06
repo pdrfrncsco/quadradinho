@@ -250,7 +250,14 @@ namespace Quadradinho.VerticalSlice.Tests
 
             Button confirmGoGarageBtn = rootVisualElement.Q<Button>("closureGoGarageBtn");
             Assert.IsNotNull(confirmGoGarageBtn);
+            for (int i = 0; i < 4 && (confirmGoGarageBtn.worldBound.width <= 1f || confirmGoGarageBtn.worldBound.height <= 1f); i++)
+            {
+                simulate.FrameUpdate();
+                yield return null;
+            }
+            simulate.FrameUpdate();
             simulate.Click(confirmGoGarageBtn);
+            simulate.FrameUpdate();
             ReleasePanel();
 
             yield return WaitUntilSceneActive("01_Garage_Management", 15f);

@@ -434,7 +434,10 @@ namespace Quadradinho.Editor
             Func<float, float, float> smoothDrapedEdgeSampler = reliefMode == MapReliefMode.SmoothRelief && smoothTerrain != null
                 ? (wx, wz) => smoothTerrain.SampleHeight(new Vector3(wx, 0f, wz)) + smoothTerrainBaseY + 0.18f
                 : (Func<float, float, float>)null;
-            BuildRoadNetwork(roads, mats, reliefMode, generateCurbs, smoothDrapedEdgeSampler, out int trunkPrimary, out int secondary, out int tertiary, out int unpavedCount, out SplineContainer[] trafficSplines, ref meshChunks);
+            BuildRoadNetwork(roads, mapBounds, mats, reliefMode, generateCurbs, smoothDrapedEdgeSampler,
+                sampleTerrainWorldY: (wx, wz) => terrainCtx.SampleWorldY(wx, wz),
+                out int trunkPrimary, out int secondary, out int tertiary, out int unpavedCount,
+                out SplineContainer[] trafficSplines, out int gantriesPlaced, ref meshChunks);
             LuandaRoadReliefSolverAndStructures.StructuresBuildReport structReport =
                 LuandaRoadReliefSolverAndStructures.BuildBridgesAndTunnels(
                     roads, terrainCtx, mats, reliefMode);
@@ -521,11 +524,13 @@ namespace Quadradinho.Editor
                 structReport.TunnelCount,
                 structReport.PillarCount);
 
+            bool urpGpuOcclusionDisabled = IsUrpHighGpuOcclusionDisabled();
             Debug.Log(
                 $"[Quadradinho] 03_Luanda_RealMap gerado ({reliefMode}): {roads.Count} estradas, {meshChunks} chunks, " +
                 $"relevo [{elevSource}] {minElev:F2}m..{maxElev:F2}m (VerticalScale={effectiveVerticalScale:F2}, MaxGrade={maxRoadGrade:P0}), " +
                 $"{structReport.ViaductCount} viadutos / {structReport.TunnelCount} túneis / {structReport.PillarCount} pilares, " +
-                $"{buildingCount} edifícios blockout, {boundariesReport.TotalBarrierGates} barreiras, {boundariesReport.GhostRoadCount} Ghost Roads, " +
+                $"separadores=0, pórticos={gantriesPlaced}, GPU Occlusion Culling = {(urpGpuOcclusionDisabled ? "false" : "true")} no URP_High, " +
+                $"{buildingCount} edifícios/marcos, {boundariesReport.TotalBarrierGates} barreiras, {boundariesReport.GhostRoadCount} Ghost Roads, " +
                 $"+{horizonSummary.BackdropDrawCallsAdded} draw calls backdrop. Spawn Hiace em '{hiaceSnap.RoadName}' ({spawnPos}).");
 
             ValidateAndLogRoadTerrainMetrics(terrainCtx, roads, sanitization, reliefMode);
@@ -851,6 +856,12 @@ namespace Quadradinho.Editor
                 var coords = geometry["coordinates"] as JArray;
                 if (coords == null || coords.Count < 2) continue;
 
+                string rawName = properties["name"]?.Value<string>();
+                if (IsNonPlayableIlhaRoad(rawName, coords))
+                {
+                    continue;
+                }
+
                 string hwLower = highway.Trim().ToLowerInvariant();
                 bool isRoundabout = string.Equals(properties["junction"]?.Value<string>(), "roundabout", StringComparison.OrdinalIgnoreCase);
                 bool isBridge = string.Equals(properties["bridge"]?.Value<string>(), "yes", StringComparison.OrdinalIgnoreCase);
@@ -906,6 +917,29 @@ namespace Quadradinho.Editor
             }
 
             return result;
+        }
+
+        private static bool IsNonPlayableIlhaRoad(string roadName, JArray coords)
+        {
+            if (!string.IsNullOrEmpty(roadName) &&
+                roadName.IndexOf("Murtala Mohamed", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+
+            if (coords == null) return false;
+            for (int i = 0; i < coords.Count; i++)
+            {
+                if (!(coords[i] is JArray pt) || pt.Count < 2) continue;
+                double lon = pt[0].Value<double>();
+                double lat = pt[1].Value<double>();
+                if (lat > -8.8056 && lon < 13.2275)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static Vector3 ProjectLonLat(double lon, double lat, double originLon, double originLat, float worldScale)
@@ -1015,15 +1049,18 @@ namespace Quadradinho.Editor
 
         private static void BuildRoadNetwork(
             List<RoadFeatureData> roads,
+            Bounds mapBounds,
             MaterialsBundle mats,
             MapReliefMode reliefMode,
             bool generateCurbs,
             Func<float, float, float> sampleDrapedEdgeWorldY,
+            Func<float, float, float> sampleTerrainWorldY,
             out int trunkPrimaryCount,
             out int secondaryCount,
             out int tertiaryCount,
             out int unpavedOrDirtCount,
             out SplineContainer[] trafficSplineContainers,
+            out int gantriesPlaced,
             ref int meshChunkCount)
         {
             bool enableGradeSeparatedStructures = reliefMode == MapReliefMode.ReliefWithStructures;
@@ -1084,6 +1121,8 @@ namespace Quadradinho.Editor
                 roads, enableGradeSeparatedStructures, baseGroundSkirtDrop, sampleDrapedEdgeWorldY,
                 apronRoot, mats, apronAsphaltAcc, apronGroundAcc, ref meshChunkCount);
             Dictionary<(int bx, int bz), List<JunctionPadZone>> junctionZoneBuckets = BuildJunctionZoneBuckets(junctionZones);
+
+            var placedZebraCenters = new List<Vector2>(256);
 
             foreach (RoadHierarchyGroup grp in Enum.GetValues(typeof(RoadHierarchyGroup)))
             {
@@ -1188,7 +1227,7 @@ namespace Quadradinho.Editor
                     }
                 }
 
-                // 4. Center dashed lane markings ONLY for >= 2 lanes & >= 8.0m width, suppressed inside junctions
+                // 4. Center dashed lane markings for >= 2 lanes & >= 8.0m width (0 physical medians/cubes on road axis)
                 bool drawsCenterLine = road.SurfaceKind == RoadSurfaceKind.Asphalt
                     && road.Lanes >= 2
                     && road.WidthMeters >= 8.0f;
@@ -1203,6 +1242,28 @@ namespace Quadradinho.Editor
                     {
                         AddMeshWithChunkFlush(
                             laneLineChunks[road.Hierarchy], dashMesh,
+                            groupRoots[road.Hierarchy],
+                            $"LaneLineMesh_{road.Hierarchy}",
+                            mats.LaneLine,
+                            withCollider: false,
+                            attachSurfaceTag: false,
+                            ref meshChunkCount);
+                    }
+                }
+
+                // 6. Zebra crossings (+0.010m, no collider) approaching TrunkPrimary & Secondary intersections
+                if (road.SurfaceKind == RoadSurfaceKind.Asphalt &&
+                    (road.Hierarchy == RoadHierarchyGroup.TrunkPrimary || road.Hierarchy == RoadHierarchyGroup.Secondary) &&
+                    !road.IsRoundabout && !road.IsBridge && !road.IsTunnel && activeLayer == 0)
+                {
+                    Mesh zebraMesh = BuildZebraCrossingsMesh(
+                        road.Points, road.WidthMeters,
+                        verticalOffset: visualOffset + 0.010f,
+                        junctionZones, junctionZoneBuckets, placedZebraCenters);
+                    if (zebraMesh != null && zebraMesh.vertexCount > 0)
+                    {
+                        AddMeshWithChunkFlush(
+                            laneLineChunks[road.Hierarchy], zebraMesh,
                             groupRoots[road.Hierarchy],
                             $"LaneLineMesh_{road.Hierarchy}",
                             mats.LaneLine,
@@ -1237,6 +1298,8 @@ namespace Quadradinho.Editor
             FlushChunkAccumulator(
                 apronGroundAcc, apronRoot, "RoadMesh_JunctionAprons_Ground",
                 mats.Ground, withCollider: true, attachSurfaceTag: true, ref meshChunkCount);
+
+            gantriesPlaced = BuildRoadSignageGantries(roads, mapBounds, root.transform, mats, sampleTerrainWorldY, ref meshChunkCount);
 
             foreach (RoadHierarchyGroup grp in Enum.GetValues(typeof(RoadHierarchyGroup)))
             {
@@ -2463,6 +2526,265 @@ namespace Quadradinho.Editor
                 }
             }
             return false;
+        }
+
+        private static Mesh CreateRotatedRoadPropBox(Vector3 center, Quaternion rotation, Vector3 size)
+        {
+            Mesh mesh = CreateTranslatedBoxMesh(Vector3.zero, size);
+            Vector3[] verts = mesh.vertices;
+            Vector3[] norms = mesh.normals;
+            for (int i = 0; i < verts.Length; i++)
+            {
+                verts[i] = center + rotation * verts[i];
+                norms[i] = rotation * norms[i];
+            }
+            mesh.vertices = verts;
+            mesh.normals = norms;
+            mesh.RecalculateBounds();
+            return mesh;
+        }
+
+        private static bool IsUrpHighGpuOcclusionDisabled()
+        {
+            var urpHigh = AssetDatabase.LoadAssetAtPath<UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset>(
+                "Assets/_Project/Settings/URP_High.asset");
+            if (urpHigh == null) return false;
+            var so = new SerializedObject(urpHigh);
+            SerializedProperty prop = so.FindProperty("m_GPUResidentDrawerEnableOcclusionCullingInCameras");
+            return prop != null && prop.intValue == 0;
+        }
+
+        private static Mesh BuildZebraCrossingsMesh(
+            Vector3[] points,
+            float roadWidth,
+            float verticalOffset,
+            List<JunctionPadZone> junctionZones,
+            Dictionary<(int bx, int bz), List<JunctionPadZone>> junctionBuckets,
+            List<Vector2> placedZebraCenters)
+        {
+            if (points == null || points.Length < 2 || junctionZones == null || junctionZones.Count == 0) return null;
+
+            float totalLen = 0f;
+            for (int i = 1; i < points.Length; i++) totalLen += Vector3.Distance(points[i - 1], points[i]);
+            if (totalLen < 16f) return null;
+
+            var verts = new List<Vector3>();
+            var normals = new List<Vector3>();
+            var uvs = new List<Vector2>();
+            var tris = new List<int>();
+
+            float usableHalfW = Mathf.Max(1.6f, roadWidth * 0.5f - 0.8f);
+            const float stripeWidth = 0.45f;
+            const float stripeLength = 2.3f;
+            const float stripePitch = 0.95f;
+
+            // Sample every 4m along road to detect transition just outside junction pad (+1.8m .. +4.8m)
+            for (int i = 0; i < points.Length - 1; i++)
+            {
+                Vector3 a = points[i];
+                Vector3 b = points[i + 1];
+                Vector3 flatDir = FlattenDir(b - a);
+                if (flatDir.sqrMagnitude < 0.0001f) continue;
+
+                float segLen = Vector3.Distance(a, b);
+                int steps = Mathf.Max(1, Mathf.CeilToInt(segLen / 4.0f));
+                for (int s = 0; s < steps; s++)
+                {
+                    float t = (s + 0.5f) / steps;
+                    Vector3 cand = Vector3.Lerp(a, b, t);
+                    if (IsInsideJunctionPad(cand, 0, junctionBuckets)) continue;
+
+                    // Must be near a junction perimeter (within PadRadius + 1.5m .. PadRadius + 4.8m)
+                    bool nearPerimeter = false;
+                    const float cellSize = 20f;
+                    int bx = Mathf.FloorToInt(cand.x / cellSize);
+                    int bz = Mathf.FloorToInt(cand.z / cellSize);
+                    for (int dz = -1; dz <= 1 && !nearPerimeter; dz++)
+                    {
+                        for (int dx = -1; dx <= 1 && !nearPerimeter; dx++)
+                        {
+                            if (!junctionBuckets.TryGetValue((bx + dx, bz + dz), out List<JunctionPadZone> list)) continue;
+                            for (int k = 0; k < list.Count; k++)
+                            {
+                                JunctionPadZone jz = list[k];
+                                float d = Vector2.Distance(new Vector2(cand.x, cand.z), new Vector2(jz.Center.x, jz.Center.z));
+                                if (d >= jz.Radius + 1.5f && d <= jz.Radius + 5.0f)
+                                {
+                                    nearPerimeter = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    if (!nearPerimeter) continue;
+
+                    Vector2 cand2 = new Vector2(cand.x, cand.z);
+                    bool tooClose = false;
+                    for (int p = 0; p < placedZebraCenters.Count; p++)
+                    {
+                        if ((placedZebraCenters[p] - cand2).sqrMagnitude < 12f * 12f)
+                        {
+                            tooClose = true;
+                            break;
+                        }
+                    }
+                    if (tooClose) continue;
+
+                    placedZebraCenters.Add(cand2);
+                    Vector3 right = new Vector3(flatDir.z, 0f, -flatDir.x);
+                    Vector3 basePt = cand + new Vector3(0f, verticalOffset, 0f);
+                    Vector3 halfL = flatDir * (stripeLength * 0.5f);
+                    Vector3 halfWVec = right * (stripeWidth * 0.5f);
+
+                    for (float lat = -usableHalfW + stripeWidth * 0.5f; lat <= usableHalfW - stripeWidth * 0.5f; lat += stripePitch)
+                    {
+                        Vector3 sc = basePt + right * lat;
+                        int idx = verts.Count;
+                        verts.Add(sc - halfL - halfWVec);
+                        verts.Add(sc + halfL - halfWVec);
+                        verts.Add(sc + halfL + halfWVec);
+                        verts.Add(sc - halfL + halfWVec);
+                        normals.Add(Vector3.up); normals.Add(Vector3.up); normals.Add(Vector3.up); normals.Add(Vector3.up);
+                        uvs.Add(new Vector2(0f, 0f)); uvs.Add(new Vector2(0f, 1f));
+                        uvs.Add(new Vector2(1f, 1f)); uvs.Add(new Vector2(1f, 0f));
+                        tris.Add(idx); tris.Add(idx + 1); tris.Add(idx + 2);
+                        tris.Add(idx); tris.Add(idx + 2); tris.Add(idx + 3);
+                    }
+                }
+            }
+
+            if (verts.Count == 0) return null;
+            var mesh = new Mesh { name = "ZebraCrossings" };
+            mesh.SetVertices(verts);
+            mesh.SetNormals(normals);
+            mesh.SetUVs(0, uvs);
+            mesh.SetTriangles(tris, 0);
+            return mesh;
+        }
+
+        private static int BuildRoadSignageGantries(
+            List<RoadFeatureData> roads,
+            Bounds mapBounds,
+            Transform roadRoot,
+            MaterialsBundle mats,
+            Func<float, float, float> sampleTerrainWorldY,
+            ref int meshChunkCount)
+        {
+            // 4 strategic gantry axes: Porto/Bungo, Cidade Alta, Largo 1.º de Maio / Aeroporto, Cidadela / Congolenses
+            (string name, double lat, double lon)[] targets =
+            {
+                ("Gantry_Marginal_PortoBungo", -8.8068, 13.2412),
+                ("Gantry_CidadeAlta", -8.8195, 13.2275),
+                ("Gantry_1Maio_Aeroporto", -8.8310, 13.2410),
+                ("Gantry_Cidadela_Congolenses", -8.8268, 13.2515)
+            };
+
+            var spatialIndex = new LuandaUrbanSceneryKitBuilder.RoadSpatialIndex(roads);
+            var coast = BuildCoastalEnvelope(roads, mapBounds);
+
+            Transform gantryParent = CreateChild(roadRoot, "Road_Signage_Gantries", isStatic: true).transform;
+            var metalAcc = new ChunkAccumulator();
+            var blueAcc = new ChunkAccumulator();
+            var whiteAcc = new ChunkAccumulator();
+            int placedCount = 0;
+            float[] alongOffsets = { 0f, 14f, -14f, 28f, -28f };
+
+            for (int i = 0; i < targets.Length; i++)
+            {
+                Vector3 baseProjected = ProjectLonLat(targets[i].lon, targets[i].lat, DefaultOriginLon, DefaultOriginLat, 0.40f);
+                SnapResult baseSnap = SnapToNearestRoad(baseProjected, roads, preferPrimaryOrSecondary: true, excludeBridgesAndTunnels: true);
+                if (!baseSnap.Found) continue;
+
+                Vector3 baseFwd = FlattenDir(baseSnap.TangentForward);
+                if (baseFwd.sqrMagnitude < 0.001f) baseFwd = Vector3.forward;
+
+                SnapResult chosenSnap = default;
+                Vector3 chosenFwd = Vector3.forward;
+                Vector3 chosenRight = Vector3.right;
+                Vector3 chosenLeftPost = Vector3.zero;
+                Vector3 chosenRightPost = Vector3.zero;
+                float chosenLeftTerrainY = 0f;
+                float chosenRightTerrainY = 0f;
+                float chosenSpanHalf = 0f;
+                bool foundClearSection = false;
+
+                for (int o = 0; o < alongOffsets.Length; o++)
+                {
+                    Vector3 probePt = baseSnap.Point + baseFwd * alongOffsets[o];
+                    SnapResult snap = SnapToNearestRoad(probePt, roads, preferPrimaryOrSecondary: true, excludeBridgesAndTunnels: true);
+                    if (!snap.Found) continue;
+
+                    Vector3 fwd = FlattenDir(snap.TangentForward);
+                    if (fwd.sqrMagnitude < 0.001f) fwd = baseFwd;
+                    Vector3 right = new Vector3(fwd.z, 0f, -fwd.x);
+                    float spanHalf = snap.RoadHalfWidth + 1.8f;
+
+                    Vector3 center = new Vector3(snap.Point.x, snap.SurfaceY, snap.Point.z);
+                    Vector3 leftPostXZ = center - right * spanHalf;
+                    Vector3 rightPostXZ = center + right * spanHalf;
+
+                    // Strictly require both gantry legs to have >= 1.25m edge clearance from ALL asphalt surfaces & sit on dry land
+                    float leftClear = spatialIndex.ComputeNearestEdgeClearance(leftPostXZ.x, leftPostXZ.z);
+                    float rightClear = spatialIndex.ComputeNearestEdgeClearance(rightPostXZ.x, rightPostXZ.z);
+                    if (leftClear < 1.25f || rightClear < 1.25f) continue;
+                    if (!coast.IsFootprintOnDryGround(leftPostXZ.x, leftPostXZ.z, 0.8f) ||
+                        !coast.IsFootprintOnDryGround(rightPostXZ.x, rightPostXZ.z, 0.8f))
+                    {
+                        continue;
+                    }
+
+                    chosenSnap = snap;
+                    chosenFwd = fwd;
+                    chosenRight = right;
+                    chosenSpanHalf = spanHalf;
+                    chosenLeftPost = leftPostXZ;
+                    chosenRightPost = rightPostXZ;
+                    chosenLeftTerrainY = sampleTerrainWorldY != null ? sampleTerrainWorldY(leftPostXZ.x, leftPostXZ.z) : snap.SurfaceY;
+                    chosenRightTerrainY = sampleTerrainWorldY != null ? sampleTerrainWorldY(rightPostXZ.x, rightPostXZ.z) : snap.SurfaceY;
+                    foundClearSection = true;
+                    break;
+                }
+
+                if (!foundClearSection)
+                {
+                    Debug.Log($"[Quadradinho] Pórtico '{targets[i].name}' omitido por falta de folga lateral limpa em ambos os lados.");
+                    continue;
+                }
+
+                Quaternion rot = Quaternion.LookRotation(chosenFwd, Vector3.up);
+                const float clearHeight = 5.85f; // strictly >= 5.5m free clearance above road deck
+                float beamCenterY = chosenSnap.SurfaceY + clearHeight + 0.45f;
+                float postTopY = beamCenterY + 0.25f;
+
+                float leftBotY = chosenLeftTerrainY - 2.0f;
+                float leftPostH = Mathf.Max(1.0f, postTopY - leftBotY);
+                float rightBotY = chosenRightTerrainY - 2.0f;
+                float rightPostH = Mathf.Max(1.0f, postTopY - rightBotY);
+
+                // Side steel posts placed strictly at halfWidth + 1.8m with terrainY - 2.0m foundations
+                AddMeshWithChunkFlush(metalAcc, CreateRotatedRoadPropBox(new Vector3(chosenLeftPost.x, (leftBotY + postTopY) * 0.5f, chosenLeftPost.z), rot, new Vector3(0.38f, leftPostH, 0.38f)), gantryParent, "GantryMetal", mats.PoleMetal, false, false, ref meshChunkCount);
+                AddMeshWithChunkFlush(metalAcc, CreateRotatedRoadPropBox(new Vector3(chosenRightPost.x, (rightBotY + postTopY) * 0.5f, chosenRightPost.z), rot, new Vector3(0.38f, rightPostH, 0.38f)), gantryParent, "GantryMetal", mats.PoleMetal, false, false, ref meshChunkCount);
+
+                // Overhead steel truss beam
+                Vector3 beamPos = new Vector3(chosenSnap.Point.x, beamCenterY, chosenSnap.Point.z);
+                AddMeshWithChunkFlush(metalAcc, CreateRotatedRoadPropBox(beamPos, rot, new Vector3(chosenSpanHalf * 2f + 0.6f, 0.45f, 0.42f)), gantryParent, "GantryMetal", mats.PoleMetal, false, false, ref meshChunkCount);
+
+                // Blue/white directional overhead signboards
+                for (int s = -1; s <= 1; s += 2)
+                {
+                    Vector3 boardPos = beamPos + chosenRight * (s * (chosenSpanHalf * 0.36f)) + Vector3.up * 0.27f;
+                    AddMeshWithChunkFlush(blueAcc, CreateRotatedRoadPropBox(boardPos, rot, new Vector3(3.6f, 1.35f, 0.16f)), gantryParent, "GantrySignBlue", mats.CandongueiroBlue, false, false, ref meshChunkCount);
+                    AddMeshWithChunkFlush(whiteAcc, CreateRotatedRoadPropBox(boardPos + Vector3.up * 0.46f, rot, new Vector3(3.3f, 0.22f, 0.20f)), gantryParent, "GantrySignWhite", mats.BodyWhite, false, false, ref meshChunkCount);
+                    AddMeshWithChunkFlush(whiteAcc, CreateRotatedRoadPropBox(boardPos - Vector3.up * 0.22f, rot, new Vector3(2.6f, 0.18f, 0.20f)), gantryParent, "GantrySignWhite", mats.BodyWhite, false, false, ref meshChunkCount);
+                }
+                placedCount++;
+            }
+
+            FlushChunkAccumulator(metalAcc, gantryParent, "RoadGantries_Metal", mats.PoleMetal, false, false, ref meshChunkCount);
+            FlushChunkAccumulator(blueAcc, gantryParent, "RoadGantries_Blue", mats.CandongueiroBlue, false, false, ref meshChunkCount);
+            FlushChunkAccumulator(whiteAcc, gantryParent, "RoadGantries_White", mats.BodyWhite, false, false, ref meshChunkCount);
+            return placedCount;
         }
 
         internal static Mesh BuildCenterDashLinesMesh(
